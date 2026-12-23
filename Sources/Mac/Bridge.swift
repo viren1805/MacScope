@@ -145,9 +145,9 @@ final class Bridge: ObservableObject {
         guard isTailnetIPv4(ip) else { remoteStatus = "Enter your Mac’s Tailscale IPv4 address."; return }
         remoteListener?.cancel(); remoteListener = nil
         do {
-            let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: macScopeRemotePort)!)
-            let remote = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: macScopeRemotePort)!)
+            // Network.framework cannot reliably bind a listener to the Tailscale
+            // virtual interface via requiredLocalEndpoint. Filter peers on accept.
+            let remote = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: macScopeRemotePort)!)
             remote.newConnectionHandler = { [weak self] connection in
                 guard Self.isTailnetPeer(connection) else { connection.cancel(); return }
                 self?.accept(connection)
@@ -158,11 +158,11 @@ final class Bridge: ObservableObject {
                     switch state {
                     case .ready:
                         self.remoteEnabled = true; self.remoteIP = ip
-                        self.remoteStatus = "Listening on \\(ip):\\(macScopeRemotePort)"
+                        self.remoteStatus = "Listening on \(ip):\(macScopeRemotePort)"
                         UserDefaults.standard.set(ip, forKey: "MacScope.remoteIP")
                         UserDefaults.standard.set(true, forKey: "MacScope.remoteEnabled")
                     case .failed(let error):
-                        self.remoteEnabled = false; self.remoteStatus = "Remote connection failed: \\(error.localizedDescription)"
+                        self.remoteEnabled = false; self.remoteStatus = "Remote connection failed: \(error.localizedDescription)"
                         self.remoteListener = nil
                     default: break
                     }
