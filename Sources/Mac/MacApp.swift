@@ -45,6 +45,13 @@ import AppKit
                 Text("Screen sharing can reveal private windows. Control allows clicks and typing on this Mac.")
                     .font(.caption).foregroundStyle(.secondary)
                 Divider()
+                Text("Mac Siri").font(.headline)
+                Text("Set Siri’s keyboard shortcut to Control–Option–Command–S in macOS System Settings. Enable Type to Siri in Accessibility if needed.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Allow paired devices to activate Siri", isOn: Binding(
+                    get: { bridge.siriEnabled }, set: { bridge.setSiriAccess($0) }))
+                Text(bridge.siriStatus).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Divider()
                 Text("Remote access").font(.headline)
                 Text("Connect through Tailscale using your Mac’s Tailscale IPv4 address.")
                     .font(.caption).foregroundStyle(.secondary)

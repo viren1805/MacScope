@@ -29,7 +29,7 @@ struct Dashboard: View {
     @State private var taskPrompt = ""
     private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
                         ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link"), ("Agents", "terminal"),
-                        ("Screen", "display")]
+                        ("Screen", "display"), ("Siri", "waveform.circle")]
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
@@ -49,6 +49,7 @@ struct Dashboard: View {
                             case 4: if client.connected { inbox } else { disconnected }
                             case 6: if client.connected { agents } else { disconnected }
                             case 7: if client.connected { RemoteScreenView(client: client) } else { disconnected }
+                            case 8: if client.connected { siriPanel } else { disconnected }
                             default: link
                             }
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -545,6 +546,19 @@ struct Dashboard: View {
             } else { detail("Update MacScopeHost to use the agent workspace.") }
         }
     }
+    private var siriPanel: some View {
+        let access = client.snapshot.siriAccess
+        return box {
+            tag("MAC SIRI", "waveform.circle", cyan)
+            Text("Activate Siri on your Mac").font(.title3.bold())
+            detail(access?.status ?? "Update MacScopeHost to enable Siri access.")
+            Button("Activate Siri") { client.send(Command("openSiri")) }
+                .buttonStyle(.borderedProminent).tint(cyan).disabled(access?.enabled != true)
+            Text("Configure the Siri shortcut on your Mac first. Open Screen to see Siri and type a request if Type to Siri is enabled.")
+                .font(.caption).foregroundStyle(muted)
+            Button("Open Mac screen") { tab = 7 }.buttonStyle(.bordered)
+        }
+    }
     private func decide(_ a: Approval, _ allow: Bool) {
         client.send(Command("decision", requestID: a.id, allow: allow)); approval = nil
     }
@@ -681,6 +695,8 @@ private struct RemoteScreenView: View {
     @State private var cursor = CGPoint(x: 0.5, y: 0.5)
     @State private var keyboard = false
     @State private var typed = ""
+    @State private var confirmEnd = false
+    @State private var ended = false
     private var access: ScreenAccess? { client.snapshot.screenAccess }
     private func send(_ input: ScreenInput) {
         guard access?.sharing == true, access?.control == true else { return }
@@ -690,7 +706,16 @@ private struct RemoteScreenView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("REMOTE DISPLAY", systemImage: "display").font(.caption.monospaced().bold()).foregroundStyle(cyan)
-            if access?.sharing == true {
+            if ended {
+                Text("Screen session ended.").font(.headline)
+                Text("Re-enable sharing on the Mac to view it again.").font(.caption).foregroundStyle(muted)
+                Button("View again") { ended = false }.disabled(access?.sharing != true)
+            } else if access?.sharing == true {
+                HStack {
+                    Spacer()
+                    Button("End session", role: .destructive) { confirmEnd = true }
+                        .buttonStyle(.bordered)
+                }
                 if let frame = client.screenFrame, let image = UIImage(data: frame.jpeg) {
                     let ratio = CGFloat(frame.width) / CGFloat(max(1, frame.height))
                     GeometryReader { geo in
@@ -742,10 +767,19 @@ private struct RemoteScreenView: View {
             client.screenViewing = true
             defer { client.screenViewing = false; client.screenFrame = nil; client.screenError = "" }
             while !Task.isCancelled {
-                if client.connected && access?.sharing == true { client.send(Command("screenFrame")) }
+                if !ended && client.connected && access?.sharing == true { client.send(Command("screenFrame")) }
                 else { client.screenFrame = nil }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
+        }
+        .confirmationDialog("End screen sharing?", isPresented: $confirmEnd, titleVisibility: .visible) {
+            Button("End session", role: .destructive) {
+                ended = true; client.screenFrame = nil
+                client.send(Command("endScreen"))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This stops screen sharing and remote controls on the Mac for all paired devices.")
         }
         .sheet(isPresented: $keyboard) {
             NavigationStack {

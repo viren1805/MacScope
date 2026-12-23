@@ -16,6 +16,8 @@ final class Bridge: ObservableObject {
     @Published private(set) var screenSharing = false
     @Published private(set) var screenControl = false
     @Published private(set) var screenStatus = "Screen sharing off"
+    @Published private(set) var siriEnabled = false
+    @Published private(set) var siriStatus = "Siri access off"
     private var screenCapturing = false
     private var screenGeneration = UUID()
     private let queue = DispatchQueue(label: "MacScope.network")
@@ -233,6 +235,7 @@ final class Bridge: ObservableObject {
     private func tick() {
         var snap = metrics.sample()
         snap.screenAccess = ScreenAccess(sharing: screenSharing, control: screenControl, status: screenStatus)
+        snap.siriAccess = SiriAccess(enabled: siriEnabled, status: siriStatus)
         agents.refresh()
         snap.agentWorkspace = agents.snapshot
         sensors.ensureRunning()
@@ -294,6 +297,16 @@ final class Bridge: ObservableObject {
         }
     }
     private func handle(_ command: Command, stream: SecureStream?) {
+        if command.kind == "endScreen" {
+            setScreenSharing(false)
+            queue.async { stream?.send(Message("result", text: "Screen sharing ended.")) }
+            return
+        }
+        if command.kind == "openSiri" {
+            let reply = activateSiri()
+            queue.async { stream?.send(Message("result", text: reply)) }
+            return
+        }
         if command.kind == "screenFrame" {
             captureScreen(stream: stream); return
         }
@@ -326,6 +339,28 @@ final class Bridge: ObservableObject {
             }
         }
         queue.async { stream?.send(Message("result", text: reply)) }
+    }
+    func setSiriAccess(_ enabled: Bool) {
+        guard enabled else { siriEnabled = false; siriStatus = "Siri access off"; return }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(options) else {
+            siriEnabled = false
+            siriStatus = "Grant Accessibility permission, then enable Siri access again."
+            return
+        }
+        siriEnabled = true; siriStatus = "Ready · ⌃⌥⌘S"
+    }
+    private func activateSiri() -> String {
+        guard siriEnabled, AXIsProcessTrusted() else { return "Enable Siri access in MacScopeHost first." }
+        // The user configures this exact shortcut in macOS Siri settings.
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 1, keyDown: down) else {
+                return "Could not send Siri shortcut."
+            }
+            event.flags = [.maskControl, .maskAlternate, .maskCommand]
+            event.post(tap: .cghidEventTap)
+        }
+        return "Siri shortcut sent to Mac."
     }
     func setScreenSharing(_ enabled: Bool) {
         screenGeneration = UUID()

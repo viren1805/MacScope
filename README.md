@@ -27,6 +27,12 @@ In MacScopeHost, enable **Share main display with paired devices**. Grant Screen
 
 For interaction, enable **Allow remote mouse and keyboard** on the Mac and grant Accessibility permission. Tap or drag on the display, use the right-click and scroll controls, and open the keyboard for text and common shortcuts. Both switches start off when the host launches. Anyone with the pairing key and network access can view or control the screen while the corresponding switch is enabled. Private windows may be visible. Screen control is manual and does not grant Codex autonomous screen control.
 
+Use **End session** in the Screen tab to stop sharing and disable control on the Mac for all paired devices. Sharing must be enabled again on the Mac to start another session.
+
+## Mac Siri
+
+In macOS Siri settings, set the Siri keyboard shortcut to **Control–Option–Command–S**. Enable **Type to Siri** under Accessibility → Siri if desired. In MacScopeHost, enable **Allow paired devices to activate Siri** and grant Accessibility permission. The **Siri** tab on the phone can send that shortcut to the Mac. Open the Screen tab to see the Siri interface. MacScope does not relay microphone audio or Siri responses directly.
+
 ## Live monitoring
 
 - Monitor shows CPU load and history, memory use and pressure, CPU temperature, system thermal state, GPU activity, storage, network rates, power, and battery when available.

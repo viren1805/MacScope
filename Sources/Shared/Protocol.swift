@@ -99,6 +99,11 @@ struct Snapshot: Codable {
     var claudeState: String? = nil
     var agentWorkspace: AgentWorkspace? = nil
     var screenAccess: ScreenAccess? = nil
+    var siriAccess: SiriAccess? = nil
+}
+struct SiriAccess: Codable {
+    var enabled: Bool
+    var status: String
 }
 struct ScreenAccess: Codable {
     var sharing: Bool
