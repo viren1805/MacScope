@@ -23,8 +23,10 @@ struct Dashboard: View {
     @State private var showAllProcesses = false
     @State private var sortByMemory = false
     @State private var inspectSample: Int?
+    @State private var composeTask = false
+    @State private var taskPrompt = ""
     private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
-                        ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link")]
+                        ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link"), ("Agents", "terminal")]
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
@@ -42,6 +44,7 @@ struct Dashboard: View {
                             case 2: if client.connected { apps } else { disconnected }
                             case 3: if client.connected { aiUsage } else { disconnected }
                             case 4: if client.connected { inbox } else { disconnected }
+                            case 6: if client.connected { agents } else { disconnected }
                             default: link
                             }
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -76,6 +79,27 @@ struct Dashboard: View {
                 }.background(ink).navigationTitle("Review request").navigationBarTitleDisplayMode(.inline)
             }
         }
+        .sheet(isPresented: $composeTask) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Project · \(client.snapshot.agentWorkspace?.project ?? "Unavailable")")
+                        .font(.caption.monospaced()).foregroundStyle(muted)
+                    TextEditor(text: $taskPrompt).font(.body).scrollContentBackground(.hidden)
+                        .padding(8).background(panel, in: RoundedRectangle(cornerRadius: 10))
+                    Text("Codex can modify files in the selected project.")
+                        .font(.caption).foregroundStyle(amber)
+                    HStack {
+                        Button("Cancel") { composeTask = false }
+                        Spacer()
+                        Button("Start task") {
+                            var command = Command("startCodex"); command.prompt = taskPrompt
+                            client.send(command); composeTask = false; taskPrompt = ""
+                        }.buttonStyle(.borderedProminent).tint(cyan)
+                            .disabled(taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || taskPrompt.utf8.count > 16000)
+                    }
+                }.padding(16).background(ink).navigationTitle("New Codex task").navigationBarTitleDisplayMode(.inline)
+            }
+        }
         .onChange(of: client.snapshot.approvals.map(\.id)) { old, new in
             guard client.connected, approval == nil, let id = new.first(where: { !old.contains($0) }) else { return }
             approval = client.snapshot.approvals.first { $0.id == id }
@@ -89,7 +113,7 @@ struct Dashboard: View {
         VStack(spacing: 5) {
             Image(systemName: "waveform.path.ecg").font(.system(size: 23, weight: .bold))
                 .foregroundStyle(cyan).frame(height: 36)
-            ForEach(tabs.indices, id: \.self) { i in
+            ScrollView(showsIndicators: false) { VStack(spacing: 5) { ForEach(tabs.indices, id: \.self) { i in
                 Button { withAnimation(.easeInOut(duration: 0.15)) { tab = i } } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tabs[i].1).font(.system(size: 17, weight: .semibold))
@@ -98,7 +122,7 @@ struct Dashboard: View {
                         .frame(width: 57, height: 43)
                         .background(tab == i ? cyan.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
                 }
-            }
+            } } }
             Spacer(minLength: 0)
         }.padding(.horizontal, 5).padding(.top, 3).frame(width: 68).background(panel)
     }
@@ -459,6 +483,41 @@ struct Dashboard: View {
                     }
                 }
             }
+        }
+    }
+    private var agents: some View {
+        let workspace = client.snapshot.agentWorkspace
+        return VStack(alignment: .leading, spacing: 10) {
+            tag("AGENT WORKSPACE", "terminal")
+            if let workspace {
+                box {
+                    tag("CODEX CONTROL", "play.circle", cyan)
+                    detail(workspace.project ?? "Choose a project in MacScopeHost.")
+                    HStack {
+                        Button("New task") { composeTask = true }.buttonStyle(.borderedProminent).tint(cyan)
+                            .disabled(!workspace.tasksEnabled || workspace.running)
+                        if workspace.running {
+                            Button("Stop", role: .destructive) { client.send(Command("stopCodex")) }.buttonStyle(.bordered)
+                        }
+                    }
+                    if !workspace.tasksEnabled { detail("Enable phone tasks in MacScopeHost.") }
+                    if let task = workspace.task {
+                        tag(workspace.running ? "RUNNING" : "LAST TASK", "waveform.path", workspace.running ? lime : muted)
+                        Text(task.summary).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    }
+                }
+                tag("RECENT SESSIONS", "clock.arrow.circlepath")
+                if !workspace.activityEnabled { detail("Enable activity sharing in MacScopeHost.") }
+                else if workspace.activity.isEmpty { detail("No recent local sessions found.") }
+                ForEach(workspace.activity) { item in
+                    box {
+                        tag(item.provider.uppercased(), "sparkles", item.provider == "Claude" ? amber : cyan)
+                        Text(item.project).font(.headline)
+                        Text(item.summary).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                        Text(item.updated, style: .relative).font(.caption.monospaced()).foregroundStyle(muted)
+                    }
+                }
+            } else { detail("Update MacScopeHost to use the agent workspace.") }
         }
     }
     private func decide(_ a: Approval, _ allow: Bool) {

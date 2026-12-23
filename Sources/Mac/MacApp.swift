@@ -6,6 +6,7 @@ import AppKit
     @State private var confirmClaude = false
     var body: some Scene {
         WindowGroup("MacScope Host") {
+            ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
                     Image(systemName: "waveform.path.ecg").font(.system(size: 32, weight: .bold)).foregroundStyle(.cyan)
@@ -32,6 +33,7 @@ import AppKit
                 if !bridge.claudeMessage.isEmpty {
                     Text(bridge.claudeMessage).font(.caption).foregroundStyle(.secondary)
                 }
+                AgentSettings(agents: bridge.agents)
                 Text("Pair your iPhone").font(.headline)
                 Text("Copy this key into MacScope on your iPhone. Keep it private.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -46,6 +48,7 @@ import AppKit
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(26).frame(minWidth: 420, minHeight: 360)
+            }
             .onAppear { bridge.start() }
             .alert(bridge.claudeConfigured ? "Disable Claude usage?" : "Enable Claude usage?", isPresented: $confirmClaude) {
                 Button(bridge.claudeConfigured ? "Restore status line" : "Enable") {
@@ -59,5 +62,29 @@ import AppKit
             }
         }
         .windowResizability(.contentSize)
+    }
+}
+
+private struct AgentSettings: View {
+    @ObservedObject var agents: AgentController
+    @State private var confirmActivity = false
+    var body: some View {
+        Divider()
+        Text("Agent workspace").font(.headline)
+        Toggle("Share recent Claude and Codex activity", isOn: Binding(
+            get: { agents.activityEnabled }, set: { if $0 { confirmActivity = true } else { agents.setActivity(false) } }))
+        Text("Activity previews may contain prompts and code. Shared with paired devices.")
+            .font(.caption).foregroundStyle(.secondary)
+        Button("Choose Codex project folder…") { agents.chooseProject() }
+        if let project = agents.project { Text(project).font(.caption.monospaced()).textSelection(.enabled) }
+        Toggle("Allow phone to start Codex tasks", isOn: Binding(
+            get: { agents.tasksEnabled }, set: { agents.setTasks($0) }))
+            .disabled(agents.project == nil)
+        .alert("Share agent activity?", isPresented: $confirmActivity) {
+            Button("Enable sharing") { agents.setActivity(true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("MacScope will read recent local Claude Code and Codex session previews and send them to paired devices.")
+        }
     }
 }

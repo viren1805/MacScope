@@ -5,6 +5,7 @@ D1F4549F42C87C9ADB6AA570 = {isa = PBXFileReference; lastKnownFileType = sourceco
 8F64FC98A895B4F57B1B6956 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/iOS/Client.swift"; sourceTree = SOURCE_ROOT; };
 CDD8FB671D99906F9100BE83 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/Mac/Bridge.swift"; sourceTree = SOURCE_ROOT; };
 A0532549094AD12C2DC7EF18 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/Mac/ClaudeUsageSetup.swift"; sourceTree = SOURCE_ROOT; };
+A2AD6C047562DAAB253298B7 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/Mac/AgentWorkspace.swift"; sourceTree = SOURCE_ROOT; };
 8AD04EA6CA192ED9E035DD5F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/Mac/MacApp.swift"; sourceTree = SOURCE_ROOT; };
 0D2961F8804951C7765FF452 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/Mac/Metrics.swift"; sourceTree = SOURCE_ROOT; };
 0548B106715B182EC3CB2297 = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "Integrations/claude_usage.py"; sourceTree = SOURCE_ROOT; };
@@ -12,9 +13,10 @@ D31AAA0985BD2750F6F49C7E = {isa = PBXFileReference; explicitFileType = wrapper.a
 B8AD1E6B52172109BF34E28E = {isa = PBXBuildFile; fileRef = 8D668760045753C5906F27A9; };
 4933D64E26E68B396EF55F10 = {isa = PBXBuildFile; fileRef = CDD8FB671D99906F9100BE83; };
 B853786BA598658DAF6F13AD = {isa = PBXBuildFile; fileRef = A0532549094AD12C2DC7EF18; };
+C1A16199491CD10FCA6AD56D = {isa = PBXBuildFile; fileRef = A2AD6C047562DAAB253298B7; };
 DD739DAF6C0093D241552379 = {isa = PBXBuildFile; fileRef = 8AD04EA6CA192ED9E035DD5F; };
 F9AFF304B202DFD7F755B0BA = {isa = PBXBuildFile; fileRef = 0D2961F8804951C7765FF452; };
-FEF9650868219D37BC7DC9E4 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B8AD1E6B52172109BF34E28E, 4933D64E26E68B396EF55F10, B853786BA598658DAF6F13AD, DD739DAF6C0093D241552379, F9AFF304B202DFD7F755B0BA, ); runOnlyForDeploymentPostprocessing = 0; };
+FEF9650868219D37BC7DC9E4 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B8AD1E6B52172109BF34E28E, 4933D64E26E68B396EF55F10, B853786BA598658DAF6F13AD, C1A16199491CD10FCA6AD56D, DD739DAF6C0093D241552379, F9AFF304B202DFD7F755B0BA, ); runOnlyForDeploymentPostprocessing = 0; };
 84951909DBCEAAD623A676E7 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 FA688ED47FBAE21B218FC682 = {isa = PBXBuildFile; fileRef = 0548B106715B182EC3CB2297; };
 8DBF125EDA4439F4E0E01B2F = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (FA688ED47FBAE21B218FC682, ); runOnlyForDeploymentPostprocessing = 0; };
@@ -32,7 +34,7 @@ DBB4D4D21E6195251F483574 = {isa = PBXFrameworksBuildPhase; buildActionMask = 214
 30195C496461F9E3348303DE = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = "MacScope"; PRODUCT_BUNDLE_IDENTIFIER = "dev.macscope.macscope"; SWIFT_VERSION = "5.0"; SDKROOT = "iphoneos"; CODE_SIGN_STYLE = "Automatic"; GENERATE_INFOPLIST_FILE = "NO"; INFOPLIST_FILE = "Sources/iOS/Info.plist"; MACOSX_DEPLOYMENT_TARGET = "14.0"; IPHONEOS_DEPLOYMENT_TARGET = "17.0"; SWIFT_OPTIMIZATION_LEVEL = "-O"; ENABLE_APP_SANDBOX = "NO"; TARGETED_DEVICE_FAMILY = "1"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";}; name = Release; };
 EE7B8175503742D80EAA84FA = {isa = XCConfigurationList; buildConfigurations = (87B84BCF1C1013407D9DCCA0, 30195C496461F9E3348303DE, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 5CA8B730ED729503868A5490 = {isa = PBXNativeTarget; buildConfigurationList = EE7B8175503742D80EAA84FA; buildPhases = (AD3FD55C9E4A61EC3967A0F6, DBB4D4D21E6195251F483574, ); buildRules = (); dependencies = (); name = MacScope; productName = MacScope; productReference = E3039E117110C02C005B2193; productType = "com.apple.product-type.application"; };
-64292B1C2B2E13EAD8788FC8 = {isa = PBXGroup; children = (8D668760045753C5906F27A9, D1F4549F42C87C9ADB6AA570, 8F64FC98A895B4F57B1B6956, CDD8FB671D99906F9100BE83, A0532549094AD12C2DC7EF18, 8AD04EA6CA192ED9E035DD5F, 0D2961F8804951C7765FF452, 0548B106715B182EC3CB2297, D31AAA0985BD2750F6F49C7E, E3039E117110C02C005B2193, ); sourceTree = "<group>"; };
+64292B1C2B2E13EAD8788FC8 = {isa = PBXGroup; children = (8D668760045753C5906F27A9, D1F4549F42C87C9ADB6AA570, 8F64FC98A895B4F57B1B6956, CDD8FB671D99906F9100BE83, A0532549094AD12C2DC7EF18, A2AD6C047562DAAB253298B7, 8AD04EA6CA192ED9E035DD5F, 0D2961F8804951C7765FF452, 0548B106715B182EC3CB2297, D31AAA0985BD2750F6F49C7E, E3039E117110C02C005B2193, ); sourceTree = "<group>"; };
 89E1FD6268CC0F221A2BE178 = {isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };
 E6DE6C99132752C914FEF632 = {isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
 862894B703A6DEDF96A9DD6C = {isa = XCConfigurationList; buildConfigurations = (89E1FD6268CC0F221A2BE178, E6DE6C99132752C914FEF632, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };

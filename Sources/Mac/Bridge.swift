@@ -18,6 +18,7 @@ final class Bridge: ObservableObject {
     private let sensors = SensorReader()
     private let codexReader = CodexUsageReader()
     private let claudeSetup = ClaudeUsageSetup()
+    let agents = AgentController()
     @Published var claudeConfigured = false
     @Published var claudeMessage = ""
     private var codexUsage: [Usage] = []
@@ -157,6 +158,8 @@ final class Bridge: ObservableObject {
     }
     private func tick() {
         var snap = metrics.sample()
+        agents.refresh()
+        snap.agentWorkspace = agents.snapshot
         sensors.ensureRunning()
         var base = snap.hardware ?? Hardware()
         if Date().timeIntervalSince(lastSensorReading) < 10, var hardware = sensorHardware {
@@ -217,7 +220,11 @@ final class Bridge: ObservableObject {
     }
     private func handle(_ command: Command, stream: SecureStream?) {
         var reply = "Action unavailable"
-        if command.kind == "forceQuit", let pid = command.pid, let bundle = command.bundle,
+        if command.kind == "startCodex", let prompt = command.prompt {
+            reply = agents.startTask(prompt)
+        } else if command.kind == "stopCodex" {
+            reply = agents.stopTask()
+        } else if command.kind == "forceQuit", let pid = command.pid, let bundle = command.bundle,
            let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
            pid != ProcessInfo.processInfo.processIdentifier, (app.bundleIdentifier ?? "") == bundle {
             reply = app.forceTerminate() ? "Force quit requested" : "Could not force quit app"

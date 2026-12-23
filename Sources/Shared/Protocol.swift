@@ -87,6 +87,22 @@ struct Snapshot: Codable {
     var allProcesses: [ProcessSample]? = nil
     var claudeConfigured: Bool? = nil
     var claudeState: String? = nil
+    var agentWorkspace: AgentWorkspace? = nil
+}
+struct AgentActivity: Codable, Identifiable {
+    var id: String
+    var provider: String
+    var project: String
+    var summary: String
+    var updated: Date
+}
+struct AgentWorkspace: Codable {
+    var activityEnabled: Bool
+    var project: String?
+    var tasksEnabled: Bool
+    var activity: [AgentActivity]
+    var task: AgentActivity?
+    var running: Bool
 }
 struct Command: Codable {
     var kind: String
@@ -94,6 +110,7 @@ struct Command: Codable {
     var bundle: String?
     var requestID: String?
     var allow: Bool?
+    var prompt: String? = nil
     init(_ kind: String, pid: Int32? = nil, bundle: String? = nil, requestID: String? = nil, allow: Bool? = nil) {
         self.kind = kind; self.pid = pid; self.bundle = bundle; self.requestID = requestID; self.allow = allow
     }
