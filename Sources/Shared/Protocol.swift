@@ -113,6 +113,16 @@ struct AgentWorkspace: Codable {
     var activity: [AgentActivity]
     var task: AgentActivity?
     var running: Bool
+    var tasks: [PhoneTask]? = nil
+}
+struct PhoneTask: Codable, Identifiable {
+    var id: String
+    var prompt: String
+    var project: String
+    var status: String
+    var result: String
+    var created: Date
+    var updated: Date
 }
 struct Command: Codable {
     var kind: String
@@ -130,8 +140,9 @@ struct Message: Codable {
     var snapshot: Snapshot?
     var command: Command?
     var text: String?
-    init(_ kind: String, snapshot: Snapshot? = nil, command: Command? = nil, text: String? = nil) {
-        self.kind = kind; self.snapshot = snapshot; self.command = command; self.text = text
+    var workspace: AgentWorkspace?
+    init(_ kind: String, snapshot: Snapshot? = nil, command: Command? = nil, text: String? = nil, workspace: AgentWorkspace? = nil) {
+        self.kind = kind; self.snapshot = snapshot; self.command = command; self.text = text; self.workspace = workspace
     }
 }
 private struct Envelope: Codable { var sequence: UInt64; var message: Message }

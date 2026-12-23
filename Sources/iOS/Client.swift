@@ -10,6 +10,7 @@ final class ScopeClient: ObservableObject {
     @Published var hosts: [NWBrowser.Result] = []
     @Published var history: [Double] = []
     @Published var notice = ""
+    @Published var pendingPrompt: String?
     private let queue = DispatchQueue(label: "MacScope.client")
     private var browser: NWBrowser?
     private var stream: SecureStream?
@@ -71,6 +72,12 @@ final class ScopeClient: ObservableObject {
             s.onMessage = { [weak self] message in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
+                    if let workspace = message.workspace {
+                        self.snapshot.agentWorkspace = workspace
+                        if let prompt = self.pendingPrompt, workspace.tasks?.first?.prompt == prompt {
+                            self.pendingPrompt = nil
+                        }
+                    }
                     if let snap = message.snapshot {
                         if !self.connected {
                             self.reconnectEnabled = true
@@ -85,7 +92,10 @@ final class ScopeClient: ObservableObject {
                         self.history.append(snap.cpu)
                         if self.history.count > 90 { self.history.removeFirst() }
                     }
-                    if let text = message.text { self.show(text) }
+                    if let text = message.text {
+                        if self.pendingPrompt != nil { self.pendingPrompt = nil }
+                        self.show(text)
+                    }
                 }
             }
             s.onClose = { [weak self] in
@@ -124,9 +134,11 @@ final class ScopeClient: ObservableObject {
     }
     func send(_ command: Command) {
         guard connected else { show("Connect to your Mac first"); return }
+        if command.kind == "startCodex" { pendingPrompt = command.prompt }
         queue.async { [weak self] in self?.stream?.send(Message("command", command: command)) }
     }
     func disconnect() {
+        pendingPrompt = nil
         generation = UUID(); attemptedAutoConnect = true; reconnectEnabled = false
         queue.async { [weak self] in self?.stream?.close(); self?.stream = nil }
         connected = false; connecting = false; status = "Disconnected"

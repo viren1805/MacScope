@@ -5,6 +5,38 @@ import Darwin
 final class Metrics {
     private var lastTicks: (UInt64, UInt64)?
     private var lastCPU = 0.0
+    private var processStats: [Int32: (Double, Double)] = [:]
+    private var processSamples: [ProcessSample] = []
+    private var processRefreshRunning = false
+    private func refreshProcesses() {
+        guard !processRefreshRunning else { return }
+        processRefreshRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var stats: [Int32: (Double, Double)] = [:]
+            var samples: [ProcessSample] = []
+            let ps = Process(), pipe = Pipe()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-axo", "pid=,pcpu=,rss=,comm="]
+            ps.standardOutput = pipe; ps.standardError = FileHandle.nullDevice
+            if (try? ps.run()) != nil {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                ps.waitUntilExit()
+                for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                    let parts = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+                    if parts.count == 4, let pid = Int32(parts[0]), let cpu = Double(parts[1]), let rss = Double(parts[2]) {
+                        let memory = rss / 1024
+                        stats[pid] = (cpu, memory)
+                        samples.append(ProcessSample(pid: pid, name: URL(fileURLWithPath: String(parts[3])).lastPathComponent,
+                                                     cpu: cpu, memoryMB: memory))
+                    }
+                }
+            }
+            let sorted = Array(samples.sorted { $0.cpu > $1.cpu }.prefix(4000))
+            DispatchQueue.main.async {
+                self?.processStats = stats; self?.processSamples = sorted; self?.processRefreshRunning = false
+            }
+        }
+    }
     func sample() -> Snapshot {
         var load = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
@@ -39,37 +71,17 @@ final class Metrics {
         case .critical: thermal = "Critical"
         @unknown default: thermal = "Unknown"
         }
-        var stats: [Int32: (Double, Double)] = [:]
-        var allProcesses: [ProcessSample] = []
-        let ps = Process()
-        let pipe = Pipe()
-        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
-        ps.arguments = ["-axo", "pid=,pcpu=,rss=,comm="]
-        ps.standardOutput = pipe
-        ps.standardError = FileHandle.nullDevice
-        if (try? ps.run()) != nil {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            ps.waitUntilExit()
-            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-                let parts = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
-                if parts.count == 4, let pid = Int32(parts[0]), let cpu = Double(parts[1]), let rss = Double(parts[2]) {
-                    let memory = rss / 1024
-                    stats[pid] = (cpu, memory)
-                    let name = URL(fileURLWithPath: String(parts[3])).lastPathComponent
-                    allProcesses.append(ProcessSample(pid: pid, name: name, cpu: cpu, memoryMB: memory))
-                }
-            }
-        }
+        refreshProcesses()
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> AppProcess? in
             guard app.activationPolicy == .regular, let name = app.localizedName,
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
-            let (cpu, mem) = stats[app.processIdentifier] ?? (0, 0)
+            let (cpu, mem) = processStats[app.processIdentifier] ?? (0, 0)
             return AppProcess(pid: app.processIdentifier, name: name, bundle: app.bundleIdentifier ?? "", cpu: cpu, memoryMB: mem)
         }.sorted { $0.cpu > $1.cpu }
         var snapshot = Snapshot(host: Host.current().localizedName ?? "Mac", cpu: lastCPU, memoryUsed: used, memoryTotal: total,
                         thermal: thermal, temperature: nil, uptime: ProcessInfo.processInfo.systemUptime,
                         cores: ProcessInfo.processInfo.activeProcessorCount, processes: apps, approvals: [], usage: [], timestamp: Date())
-        snapshot.allProcesses = Array(allProcesses.sorted { $0.cpu > $1.cpu }.prefix(4000))
+        snapshot.allProcesses = processSamples
         snapshot.hardware = baseHardware()
         return snapshot
     }

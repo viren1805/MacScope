@@ -502,8 +502,29 @@ struct Dashboard: View {
                         }
                     }
                     if !workspace.tasksEnabled { detail("Enable phone tasks in MacScopeHost.") }
-                    if let task = workspace.task {
-                        tag(workspace.running ? "RUNNING" : "LAST TASK", "waveform.path", workspace.running ? lime : muted)
+                    if let pending = client.pendingPrompt {
+                        tag("SENDING", "clock", amber)
+                        Text(pending).font(.system(size: 12, design: .monospaced))
+                    }
+                }
+                tag("PHONE TASKS", "terminal")
+                if let tasks = workspace.tasks {
+                    if tasks.isEmpty { detail("Your phone tasks will appear here.") }
+                    ForEach(tasks) { task in
+                        box {
+                            HStack {
+                                tag(task.status.uppercased(), "waveform.path", task.status == "Running" ? lime : muted)
+                                Spacer()
+                                Text(task.created, style: .relative).font(.caption.monospaced()).foregroundStyle(muted)
+                            }
+                            Text(task.prompt).font(.headline).textSelection(.enabled)
+                            detail(task.project)
+                            Text(task.result).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                        }
+                    }
+                } else if let task = workspace.task {
+                    box {
+                        tag("LAST TASK", "waveform.path", muted)
                         Text(task.summary).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                     }
                 }

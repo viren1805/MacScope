@@ -57,6 +57,7 @@ final class Bridge: ObservableObject {
     }
     func start() {
         guard timer == nil else { return }
+        agents.onUpdate = { [weak self] in self?.broadcastWorkspace() }
         prepareFolders()
         claudeConfigured = claudeSetup.isEnabled()
         if claudeConfigured {
@@ -212,6 +213,15 @@ final class Bridge: ObservableObject {
         let count = peers.values.filter { $0.authenticated }.count
         DispatchQueue.main.async { [weak self] in self?.clients = count }
     }
+    private func broadcastWorkspace() {
+        let workspace = agents.snapshot
+        queue.async { [weak self] in
+            guard let self else { return }
+            for peer in self.peers.values where peer.authenticated {
+                peer.send(Message("workspace", workspace: workspace))
+            }
+        }
+    }
     private func tick() {
         var snap = metrics.sample()
         agents.refresh()
@@ -278,6 +288,7 @@ final class Bridge: ObservableObject {
         var reply = "Action unavailable"
         if command.kind == "startCodex", let prompt = command.prompt {
             reply = agents.startTask(prompt)
+            broadcastWorkspace()
         } else if command.kind == "stopCodex" {
             reply = agents.stopTask()
         } else if command.kind == "forceQuit", let pid = command.pid, let bundle = command.bundle,

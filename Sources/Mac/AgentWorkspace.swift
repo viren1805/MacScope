@@ -10,13 +10,33 @@ final class AgentController: ObservableObject {
     @Published private(set) var activity: [AgentActivity] = []
     @Published private(set) var task: AgentActivity?
     @Published private(set) var running = false
+    @Published private(set) var tasks: [PhoneTask] = AgentController.loadTasks()
+    var onUpdate: (() -> Void)?
+    private var lastBroadcast = Date.distantPast
     private var process: Process?
     private var lastScan = Date.distantPast
     private var scanning = false
     private var taskToken = UUID()
     var snapshot: AgentWorkspace {
         AgentWorkspace(activityEnabled: activityEnabled, project: project, tasksEnabled: tasksEnabled,
-                       activity: activity, task: task, running: running)
+                       activity: activity, task: task, running: running, tasks: tasks)
+    }
+    private static func loadTasks() -> [PhoneTask] {
+        guard let data = UserDefaults.standard.data(forKey: "MacScope.phoneTasks"),
+              var tasks = try? JSONDecoder().decode([PhoneTask].self, from: data) else { return [] }
+        for i in tasks.indices where tasks[i].status == "Running" { tasks[i].status = "Interrupted" }
+        return tasks
+    }
+    private func saveTasks() {
+        if let data = try? JSONEncoder().encode(tasks) { UserDefaults.standard.set(data, forKey: "MacScope.phoneTasks") }
+    }
+    private func publishTask(id: String, status: String, result: String, persist: Bool = false) {
+        guard let i = tasks.firstIndex(where: { $0.id == id }) else { return }
+        tasks[i].status = status; tasks[i].result = String(result.suffix(4000)); tasks[i].updated = Date()
+        if persist { saveTasks() }
+        if persist || Date().timeIntervalSince(lastBroadcast) > 0.5 {
+            lastBroadcast = Date(); onUpdate?()
+        }
     }
     func setActivity(_ enabled: Bool) {
         activityEnabled = enabled
@@ -138,6 +158,7 @@ final class AgentController: ObservableObject {
                     guard let self, self.taskToken == token else { return }
                     self.task = AgentActivity(id: id, provider: "Codex", project: URL(fileURLWithPath: project).lastPathComponent,
                                               summary: status, updated: Date())
+                    self.publishTask(id: id, status: "Running", result: status)
                 }
             }
         }
@@ -156,6 +177,10 @@ final class AgentController: ObservableObject {
         }
         process = p; running = true
         task = AgentActivity(id: id, provider: "Codex", project: URL(fileURLWithPath: project).lastPathComponent, summary: "Starting task", updated: Date())
+        tasks.insert(PhoneTask(id: id, prompt: prompt, project: URL(fileURLWithPath: project).lastPathComponent,
+                               status: "Running", result: "Starting task", created: Date(), updated: Date()), at: 0)
+        if tasks.count > 30 { tasks.removeLast(tasks.count - 30) }
+        saveTasks(); onUpdate?()
         readQueue.async {
             while true {
                 let data = output.fileHandleForReading.availableData
@@ -176,10 +201,15 @@ final class AgentController: ObservableObject {
                     self.task?.summary = prefix + "\n" + String(diagnostic.suffix(2000))
                 }
                 self.task?.updated = Date()
+                self.publishTask(id: id, status: p.terminationStatus == 0 ? "Completed" : "Failed",
+                                 result: self.task?.summary ?? "", persist: true)
             }
         }
-        do { try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8)); try input.fileHandleForWriting.close() }
-        catch { p.terminate(); return "Could not send task to Codex" }
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { try? input.fileHandleForWriting.close() }
+            do { try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8)) }
+            catch { if p.isRunning { p.terminate() } }
+        }
         return "Codex task started"
     }
     func stopTask() -> String {
