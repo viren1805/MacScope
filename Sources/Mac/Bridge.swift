@@ -13,6 +13,10 @@ final class Bridge: ObservableObject {
     @Published var sensorEnabled = false
     private let queue = DispatchQueue(label: "MacScope.network")
     private var listener: NWListener?
+    private var remoteListener: NWListener?
+    @Published var remoteIP = UserDefaults.standard.string(forKey: "MacScope.remoteIP") ?? ""
+    @Published private(set) var remoteEnabled = false
+    @Published private(set) var remoteStatus = "Remote access off"
     private var peers: [UUID: SecureStream] = [:]
     private let metrics = Metrics()
     private let sensors = SensorReader()
@@ -72,6 +76,7 @@ final class Bridge: ObservableObject {
         sensors.onStatus = { [weak self] status in self?.sensorStatus = status }
         sensors.ensureRunning()
         listen()
+        if UserDefaults.standard.bool(forKey: "MacScope.remoteEnabled") { enableRemote() }
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
     }
@@ -127,10 +132,61 @@ final class Bridge: ObservableObject {
                     }
                 }
             }
-            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener.newConnectionHandler = { [weak self] connection in
+                guard !Self.isTailnetPeer(connection) else { connection.cancel(); return }
+                self?.accept(connection)
+            }
             self.listener = listener
             listener.start(queue: queue)
         } catch { status = error.localizedDescription }
+    }
+    func enableRemote() {
+        let ip = remoteIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isTailnetIPv4(ip) else { remoteStatus = "Enter your Mac’s Tailscale IPv4 address."; return }
+        remoteListener?.cancel(); remoteListener = nil
+        do {
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: macScopeRemotePort)!)
+            let remote = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: macScopeRemotePort)!)
+            remote.newConnectionHandler = { [weak self] connection in
+                guard Self.isTailnetPeer(connection) else { connection.cancel(); return }
+                self?.accept(connection)
+            }
+            remote.stateUpdateHandler = { [weak self, weak remote] state in
+                DispatchQueue.main.async {
+                    guard let self, self.remoteListener === remote else { return }
+                    switch state {
+                    case .ready:
+                        self.remoteEnabled = true; self.remoteIP = ip
+                        self.remoteStatus = "Listening on \\(ip):\\(macScopeRemotePort)"
+                        UserDefaults.standard.set(ip, forKey: "MacScope.remoteIP")
+                        UserDefaults.standard.set(true, forKey: "MacScope.remoteEnabled")
+                    case .failed(let error):
+                        self.remoteEnabled = false; self.remoteStatus = "Remote connection failed: \\(error.localizedDescription)"
+                        self.remoteListener = nil
+                    default: break
+                    }
+                }
+            }
+            remoteListener = remote; remoteStatus = "Starting remote listener…"
+            remote.start(queue: queue)
+        } catch { remoteEnabled = false; remoteStatus = error.localizedDescription }
+    }
+    func disableRemote() {
+        remoteListener?.cancel(); remoteListener = nil
+        remoteEnabled = false; remoteStatus = "Remote access off"
+        UserDefaults.standard.set(false, forKey: "MacScope.remoteEnabled")
+        // Existing authenticated streams must also be revoked.
+        queue.async { [weak self] in
+            guard let self else { return }
+            for peer in self.peers.values { peer.close() }
+            self.peers.removeAll()
+        }
+    }
+    private static func isTailnetPeer(_ connection: NWConnection) -> Bool {
+        guard case let .hostPort(host, _) = connection.endpoint,
+              case let .ipv4(address) = host else { return false }
+        return isTailnetIPv4(String(describing: address))
     }
     private func accept(_ connection: NWConnection) {
         guard peers.count < 8 else { connection.cancel(); return }

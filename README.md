@@ -12,6 +12,15 @@ A native landscape iPhone dashboard and macOS host for live local system monitor
 
 The pairing key is stored in Keychain. The local connection uses authenticated encryption and per-connection keys. Keep the key private. Rotate it on the host to revoke paired connections.
 
+## Connect from outside home
+
+1. Install [Tailscale](https://tailscale.com/download) on your Mac and iPhone. Sign in to the same tailnet and connect both devices.
+2. Find the Mac’s Tailscale IPv4 address in the Tailscale menu or Machines page.
+3. In **MacScopeHost → Remote access**, enter that address and select **Enable remote access**. The host should show that it is listening on port 47831.
+4. In **MacScope → Link**, enter the pairing key and the Mac’s Tailscale IPv4 address, then tap **Connect remotely**.
+
+Keep MacScopeHost running, the Mac awake and online, and Tailscale connected on both devices. The remote listener accepts Tailscale IPv4 peers and still requires the MacScope pairing key. No router port forwarding is needed. Tailnet access policies or university network rules may restrict connectivity. Use the host’s disable button to close remote access. See [Tailscale connection guidance](https://tailscale.com/docs/how-to/connect-to-devices).
+
 ## Live monitoring
 
 - Monitor shows CPU load and history, memory use and pressure, CPU temperature, system thermal state, GPU activity, storage, network rates, power, and battery when available.

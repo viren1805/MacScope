@@ -20,6 +20,10 @@ final class ScopeClient: ObservableObject {
 
     func browse() {
         guard browser == nil else { return }
+        if let ip = UserDefaults.standard.string(forKey: "MacScope.remoteHost"), isTailnetIPv4(ip), !savedKey().isEmpty {
+            attemptedAutoConnect = true
+            connectRemote(ip, key: savedKey(), automatic: true)
+        }
         let b = NWBrowser(for: .bonjour(type: "_macscope._tcp", domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
             DispatchQueue.main.async {
@@ -44,17 +48,25 @@ final class ScopeClient: ObservableObject {
         return String(describing: result.endpoint)
     }
     func connect(_ host: NWBrowser.Result, key: String, automatic: Bool = false) {
+        connect(endpoint: host.endpoint, name: Self.name(host), remote: nil, key: key, automatic: automatic)
+    }
+    func connectRemote(_ ip: String, key: String, automatic: Bool = false) {
+        let ip = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isTailnetIPv4(ip) else { status = "Enter the Mac’s Tailscale IPv4 address."; return }
+        connect(endpoint: .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: macScopeRemotePort)!),
+                name: ip, remote: ip, key: key, automatic: automatic)
+    }
+    private func connect(endpoint: NWEndpoint, name hostName: String, remote: String?, key: String, automatic: Bool) {
         guard let secret = unhex(key) else { status = "Enter the 64-character pairing key."; return }
         if !automatic { reconnectEnabled = false; retryCount = 0 }
         else { reconnectEnabled = true }
         let token = UUID(); generation = token
         connecting = true; connected = false; history = []; snapshot = .empty
         status = "Connecting…"
-        let hostName = Self.name(host)
         queue.async { [weak self] in
             guard let self else { return }
             self.stream?.close()
-            let s = SecureStream(NWConnection(to: host.endpoint, using: .tcp), secret: secret, server: false, queue: self.queue)
+            let s = SecureStream(NWConnection(to: endpoint, using: .tcp), secret: secret, server: false, queue: self.queue)
             self.stream = s
             s.onMessage = { [weak self] message in
                 DispatchQueue.main.async {
@@ -65,6 +77,8 @@ final class ScopeClient: ObservableObject {
                             self.retryCount = 0
                             self.saveKey(key)
                             UserDefaults.standard.set(hostName, forKey: "MacScope.lastHost")
+                            if let remote { UserDefaults.standard.set(remote, forKey: "MacScope.remoteHost") }
+                            else { UserDefaults.standard.removeObject(forKey: "MacScope.remoteHost") }
                         }
                         self.snapshot = snap; self.connected = true; self.connecting = false
                         self.status = "Encrypted link"
@@ -96,6 +110,11 @@ final class ScopeClient: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, self.generation == token, self.reconnectEnabled, !self.connected, !self.connecting else { return }
             let name = UserDefaults.standard.string(forKey: "MacScope.lastHost")
+            if let ip = UserDefaults.standard.string(forKey: "MacScope.remoteHost"), isTailnetIPv4(ip) {
+                self.retryCount += 1
+                self.connectRemote(ip, key: self.savedKey(), automatic: true)
+                return
+            }
             guard let host = self.hosts.first(where: { Self.name($0) == name }) else {
                 self.scheduleReconnect(token); return
             }
@@ -113,6 +132,7 @@ final class ScopeClient: ObservableObject {
         connected = false; connecting = false; status = "Disconnected"
         snapshot = .empty; history = []
         UserDefaults.standard.removeObject(forKey: "MacScope.lastHost")
+        UserDefaults.standard.removeObject(forKey: "MacScope.remoteHost")
     }
     func show(_ message: String) {
         notice = message

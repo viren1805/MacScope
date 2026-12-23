@@ -19,6 +19,7 @@ struct Dashboard: View {
     @State private var selected: AppProcess?
     @State private var approval: Approval?
     @State private var key = ""
+    @State private var remoteIP = UserDefaults.standard.string(forKey: "MacScope.remoteHost") ?? ""
     @State private var search = ""
     @State private var showAllProcesses = false
     @State private var sortByMemory = false
@@ -550,6 +551,15 @@ struct Dashboard: View {
                             Label(ScopeClient.name(host), systemImage: "desktopcomputer").foregroundStyle(cyan)
                         }.disabled(client.connecting)
                     }
+                    Divider().overlay(line)
+                    tag("REMOTE VIA TAILSCALE", "network")
+                    detail("Connect Tailscale on both devices, then enter the Mac’s Tailscale IPv4 address.")
+                    TextField("100.x.y.z", text: $remoteIP)
+                        .font(.system(size: 13, design: .monospaced)).keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .padding(9).background(ink, in: RoundedRectangle(cornerRadius: 8))
+                    Button("Connect remotely") { client.connectRemote(remoteIP, key: key) }
+                        .buttonStyle(.borderedProminent).tint(cyan).disabled(client.connecting)
                 }
             }
         }

@@ -34,6 +34,16 @@ import AppKit
                     Text(bridge.claudeMessage).font(.caption).foregroundStyle(.secondary)
                 }
                 AgentSettings(agents: bridge.agents)
+                Divider()
+                Text("Remote access").font(.headline)
+                Text("Connect through Tailscale using your Mac’s Tailscale IPv4 address.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("100.x.y.z", text: $bridge.remoteIP)
+                    .textFieldStyle(.roundedBorder).disabled(bridge.remoteEnabled)
+                Button(bridge.remoteEnabled ? "Disable remote access" : "Enable remote access") {
+                    if bridge.remoteEnabled { bridge.disableRemote() } else { bridge.enableRemote() }
+                }
+                Text(bridge.remoteStatus).font(.caption.monospaced()).foregroundStyle(.secondary)
                 Text("Pair your iPhone").font(.headline)
                 Text("Copy this key into MacScope on your iPhone. Keep it private.")
                     .font(.callout).foregroundStyle(.secondary)

@@ -2,6 +2,16 @@ import Foundation
 import CryptoKit
 import Network
 import Security
+import Darwin
+
+// Tailscale's default IPv4 allocation is 100.64.0.0/10.
+func isTailnetIPv4(_ address: String) -> Bool {
+    var raw = in_addr()
+    guard inet_pton(AF_INET, address, &raw) == 1 else { return false }
+    let value = UInt32(bigEndian: raw.s_addr)
+    return value & 0xFFC00000 == 0x64400000
+}
+let macScopeRemotePort: UInt16 = 47831
 
 struct AppProcess: Codable, Identifiable, Hashable {
     var id: Int32 { pid }
