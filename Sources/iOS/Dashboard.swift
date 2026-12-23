@@ -22,6 +22,7 @@ struct Dashboard: View {
     @State private var search = ""
     @State private var showAllProcesses = false
     @State private var sortByMemory = false
+    @State private var inspectSample: Int?
     private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
                         ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link")]
     var body: some View {
@@ -124,6 +125,14 @@ struct Dashboard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(12).background(panel, in: RoundedRectangle(cornerRadius: 13))
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(line, lineWidth: 1))
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 3) {
+                    ForEach(0..<3) { i in
+                        Capsule().fill(cyan.opacity(0.35 - Double(i) * 0.08))
+                            .frame(width: 3, height: 3)
+                    }
+                }.padding(7).allowsHitTesting(false).accessibilityHidden(true)
+            }
     }
     private func value(_ text: String, color: Color = .white) -> some View {
         Text(text).font(.system(size: 25, weight: .bold, design: .monospaced))
@@ -156,6 +165,7 @@ struct Dashboard: View {
         let h = s.hardware ?? Hardware()
         let mem = s.memoryTotal > 0 ? Double(s.memoryUsed) / Double(s.memoryTotal) * 100 : 0
         return VStack(alignment: .leading, spacing: 10) {
+            telemetryScope(cpu: s.cpu, cores: s.cores, available: !h.coreLoads.isEmpty)
             grid {
                 box {
                     tag("CPU", "cpu")
@@ -234,6 +244,39 @@ struct Dashboard: View {
                 }
             }
         }
+    }
+    private func telemetryScope(cpu: Double, cores: Int, available: Bool) -> some View {
+        let samples = client.history
+        let index = inspectSample.flatMap { samples.indices.contains($0) ? $0 : nil }
+        return HStack(spacing: 12) {
+            CPUOrbit(load: available ? cpu : nil)
+                .frame(width: 85, height: 85)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    tag("CPU SIGNAL", "waveform.path.ecg")
+                    Spacer()
+                    Text(index.map { "SAMPLE \($0 + 1)" } ?? "LIVE TRACE")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(muted)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    value(available ? percent(index.map { samples[$0] } ?? cpu) : "—", color: cyan)
+                    Spacer()
+                    detail("\(cores) logical cores")
+                }
+                GeometryReader { geo in
+                    SignalTrace(values: samples, selected: index)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                            guard !samples.isEmpty else { return }
+                            let fraction = min(1, max(0, gesture.location.x / max(1, geo.size.width)))
+                            inspectSample = Int((fraction * CGFloat(samples.count - 1)).rounded())
+                        }.onEnded { _ in inspectSample = nil })
+                }.frame(height: 42)
+            }
+        }
+        .padding(12)
+        .background(LinearGradient(colors: [Color(red: 0.06, green: 0.15, blue: 0.18), panel], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(cyan.opacity(0.28), lineWidth: 1))
     }
     private var hardware: some View {
         let s = client.snapshot
@@ -440,6 +483,60 @@ struct Dashboard: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct CPUOrbit: View {
+    let load: Double?
+    var body: some View {
+        Canvas { ctx, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = min(size.width, size.height) * 0.44
+            for tick in 0..<60 {
+                let angle = Double(tick) * .pi / 30 - .pi / 2
+                let inner = radius * (tick % 5 == 0 ? 0.77 : 0.85)
+                var path = Path()
+                path.move(to: CGPoint(x: center.x + cos(angle) * inner, y: center.y + sin(angle) * inner))
+                path.addLine(to: CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius))
+                let active = Double(tick) / 60 < (load ?? 0) / 100
+                ctx.stroke(path, with: .color(active ? cyan : line), lineWidth: tick % 5 == 0 ? 2 : 1)
+            }
+            let ring = Path(ellipseIn: CGRect(x: center.x - radius * 0.66, y: center.y - radius * 0.66, width: radius * 1.32, height: radius * 1.32))
+            ctx.stroke(ring, with: .color(cyan.opacity(0.3)), lineWidth: 1)
+            ctx.draw(Text("CPU").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(cyan), at: center)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SignalTrace: View {
+    let values: [Double]
+    let selected: Int?
+    var body: some View {
+        Canvas { ctx, size in
+            for i in 0...3 {
+                let y = size.height * CGFloat(i) / 3
+                var grid = Path(); grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: size.width, y: y))
+                ctx.stroke(grid, with: .color(line), lineWidth: 0.6)
+            }
+            guard values.count > 1 else { return }
+            func point(_ i: Int) -> CGPoint {
+                CGPoint(x: size.width * CGFloat(i) / CGFloat(values.count - 1), y: size.height * (1 - min(100, max(0, values[i])) / 100))
+            }
+            var trace = Path(); trace.move(to: point(0))
+            for i in 1..<values.count { trace.addLine(to: point(i)) }
+            var fill = trace
+            fill.addLine(to: CGPoint(x: size.width, y: size.height)); fill.addLine(to: CGPoint(x: 0, y: size.height)); fill.closeSubpath()
+            ctx.fill(fill, with: .linearGradient(Gradient(colors: [cyan.opacity(0.35), cyan.opacity(0.02)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            ctx.stroke(trace, with: .color(cyan), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            let i = selected.flatMap { values.indices.contains($0) ? $0 : nil } ?? (values.count - 1)
+            let p = point(i)
+            if selected != nil {
+                var cursor = Path(); cursor.move(to: CGPoint(x: p.x, y: 0)); cursor.addLine(to: CGPoint(x: p.x, y: size.height))
+                ctx.stroke(cursor, with: .color(cyan.opacity(0.6)), lineWidth: 1)
+            }
+            ctx.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(cyan))
         }
     }
 }
