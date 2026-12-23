@@ -23,7 +23,7 @@ struct Dashboard: View {
     @State private var showAllProcesses = false
     @State private var sortByMemory = false
     private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
-                        ("Inbox", "bell.badge"), ("Link", "link")]
+                        ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link")]
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
@@ -39,7 +39,8 @@ struct Dashboard: View {
                             case 0: if client.connected { monitor } else { disconnected }
                             case 1: if client.connected { hardware } else { disconnected }
                             case 2: if client.connected { apps } else { disconnected }
-                            case 3: if client.connected { inbox } else { disconnected }
+                            case 3: if client.connected { aiUsage } else { disconnected }
+                            case 4: if client.connected { inbox } else { disconnected }
                             default: link
                             }
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -216,10 +217,20 @@ struct Dashboard: View {
             }
             box {
                 tag("AI USAGE", "sparkles")
-                if s.usage.isEmpty { detail("No usage source available. Check MacScopeHost and Claude Code setup.") }
                 ForEach(s.usage) { u in
                     HStack { detail("\(u.provider) · \(u.window)"); Spacer(); detail(percent(u.percent)) }
-                    bar(u.percent, cyan)
+                    bar(u.percent, u.provider == "Claude" ? amber : cyan)
+                    HStack {
+                        Text("Reported ").font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
+                        Text(u.updated, style: .relative).font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
+                        Spacer()
+                        if let reset = u.resets {
+                            Text("Resets ") + Text(reset, style: .relative)
+                        }
+                    }.font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
+                }
+                if !s.usage.contains(where: { $0.provider == "Claude" }) {
+                    detail("Enable Claude usage in MacScopeHost, then use Claude Code.")
                 }
             }
         }
@@ -289,6 +300,44 @@ struct Dashboard: View {
                     detail("Send · \(rate(h.networkOut))")
                     detail(h.sensorStatus ?? "Sensor unavailable")
                 }
+            }
+        }
+    }
+    private var aiUsage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tag("AI USAGE", "sparkles")
+            HStack(alignment: .top, spacing: 9) {
+                providerUsage("Claude", color: amber)
+                providerUsage("Codex", color: cyan)
+            }
+            let other = Set(client.snapshot.usage.map(\.provider)).subtracting(["Claude", "Codex"]).sorted()
+            ForEach(other, id: \.self) { provider in
+                providerUsage(provider, color: lime)
+            }
+        }
+    }
+    private func providerUsage(_ provider: String, color: Color) -> some View {
+        let windows = client.snapshot.usage.filter { $0.provider == provider }
+        return box {
+            tag(provider.uppercased(), "sparkles", color)
+            if windows.isEmpty {
+                detail(provider == "Claude"
+                    ? "Enable Claude usage in MacScopeHost, then send a message in Claude Code."
+                    : "Check Codex sign-in and the usage switch in MacScopeHost.")
+            }
+            ForEach(windows) { u in
+                HStack {
+                    detail(u.window)
+                    Spacer()
+                    value(percent(u.percent), color: color)
+                }
+                bar(u.percent, color)
+                if let reset = u.resets {
+                    (Text("Resets ") + Text(reset, style: .relative))
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
+                }
+                (Text("Reported ") + Text(u.updated, style: .relative))
+                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
             }
         }
     }
@@ -367,7 +416,7 @@ struct Dashboard: View {
             tag("CONNECTION REQUIRED", "link", amber)
             Text("Connect to your Mac").font(.title2.bold())
             detail("Run MacScopeHost on your Mac, then pair over the same local network.")
-            Button("Open Link") { tab = 4 }.buttonStyle(.borderedProminent).tint(cyan)
+            Button("Open Link") { tab = 5 }.buttonStyle(.borderedProminent).tint(cyan)
         }
     }
     private var link: some View {

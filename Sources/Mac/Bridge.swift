@@ -16,6 +16,9 @@ final class Bridge: ObservableObject {
     private let metrics = Metrics()
     private let sensors = SensorReader()
     private let codexReader = CodexUsageReader()
+    private let claudeSetup = ClaudeUsageSetup()
+    @Published var claudeConfigured = false
+    @Published var claudeMessage = ""
     private var codexUsage: [Usage] = []
     @Published var codexStatus = "Waiting for Codex"
     @Published var codexUsageEnabled = UserDefaults.standard.object(forKey: "MacScope.codexUsage") as? Bool ?? true {
@@ -49,6 +52,7 @@ final class Bridge: ObservableObject {
     func start() {
         guard timer == nil else { return }
         prepareFolders()
+        claudeConfigured = claudeSetup.isEnabled()
         secret = loadSecret()
         pairingKey = hex(secret)
         sensorEnabled = sensorPath != nil
@@ -64,6 +68,17 @@ final class Bridge: ObservableObject {
         listen()
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+    }
+    var hasClaudeUsage: Bool { latest?.usage.contains(where: { $0.provider == "Claude" }) ?? false }
+    func configureClaude(enabled: Bool) {
+        do {
+            if enabled { try claudeSetup.enable() } else { try claudeSetup.disable() }
+            claudeConfigured = claudeSetup.isEnabled()
+            claudeMessage = enabled ? "Run Claude Code and send a message to receive usage." : "Previous status line restored."
+        } catch {
+            claudeConfigured = claudeSetup.isEnabled()
+            claudeMessage = error.localizedDescription
+        }
     }
     private func loadSecret() -> Data {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "MacScope.Pairing", kSecAttrAccount as String: "local"]
@@ -163,7 +178,14 @@ final class Bridge: ObservableObject {
                 self.codexUsage = usage; self.codexStatus = status
             }
         }
-        snap.usage = readFiles(Usage.self, from: usageFolder).filter { Date().timeIntervalSince($0.updated) < 86400 }
+        let now = Date()
+        let reported = readFiles(Usage.self, from: usageFolder).filter {
+            let age = now.timeIntervalSince($0.updated)
+            return age >= 0 && age < 86400 && ($0.resets == nil || $0.resets! > now)
+        }
+        snap.usage = Dictionary(grouping: reported, by: \.id).values
+            .compactMap { $0.max(by: { $0.updated < $1.updated }) }
+            .sorted { $0.id < $1.id }
         if codexUsageEnabled {
             snap.usage += codexUsage.filter { Date().timeIntervalSince($0.updated) < 600 }
         }

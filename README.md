@@ -25,9 +25,20 @@ Native macOS APIs provide CPU, memory estimates, swap, disk capacity, system the
 
 MacScopeHost can query the installed Codex CLI through its app-server for live account rate-limit windows. The host looks for Codex in standard Homebrew locations or inside the ChatGPT macOS app. It refreshes every five minutes and sends only percentages and reset times to the phone. Use the host’s **Read Codex account usage** switch to disable this. A signed-in Codex account and network access are required. These readings describe Codex limits and may differ from other ChatGPT limits.
 
-## Claude Code integration
+## Claude usage
 
-Merge this into your Claude Code settings with absolute paths to this checkout.
+1. Run **MacScopeHost** on the Mac.
+2. Click **Enable Claude usage** and confirm the settings change.
+3. Open Claude Code and send a message.
+4. Open **Monitor** on the paired iPhone to see the reported limits and reset times.
+
+The host installs a local status-line wrapper and updates `~/.claude/settings.json`. Existing status-line commands are preserved and run with their original input. Disable the integration in the host to restore the previous command. The installer refuses to overwrite invalid settings, symlinks, or a status line changed outside MacScope.
+
+Claude Code provides 5-hour and weekly limits for supported subscription plans after the first API response. Gateway spend limits appear when provided. Values are the most recently reported by a local Claude Code session, with their update time shown. Standalone Claude chat and unsupported plans do not supply these fields. See the [Claude Code status-line documentation](https://code.claude.com/docs/en/statusline).
+
+### Optional permission inbox
+
+To receive Claude Code permission requests, merge the following hook into your Claude Code settings, replacing the path with the absolute path to this checkout. Preserve any existing hooks.
 
 ```json
 {
@@ -36,12 +47,11 @@ Merge this into your Claude Code settings with absolute paths to this checkout.
       "matcher": "*",
       "hooks": [{"type": "command", "command": "python3 /absolute/path/Integrations/claude_permission.py", "timeout": 90}]
     }]
-  },
-  "statusLine": {"type": "command", "command": "python3 /absolute/path/Integrations/claude_usage.py"}
+  }
 }
 ```
 
-Requests wait up to 80 seconds for a decision. On timeout the hook returns no decision so Claude can use its normal permission flow. Usage appears when Claude supplies rate-limit data. Some Claude versions and integrations do not expose these fields.
+Requests wait up to 80 seconds for a decision. On timeout the hook returns no decision so Claude can use its normal permission flow.
 
 ## Scope
 
@@ -53,6 +63,8 @@ MacScope cannot intercept arbitrary ChatGPT, Claude Desktop, or VS Code permissi
 xcodebuild -project MacScope.xcodeproj -scheme MacScopeHost -configuration Debug CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project MacScope.xcodeproj -scheme MacScope -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 Scripts/test_telemetry.sh
+swiftc Sources/Mac/ClaudeUsageSetup.swift Tests/ClaudeSetupSmoke.swift -o .build/claude-setup-smoke
+.build/claude-setup-smoke
 ```
 
 The telemetry smoke test requires a Mac with macmon installed and sensor access. It verifies the native CPU and memory sampler and the live sensor reader. The project can be regenerated with `python3 Scripts/generate_project.py` after adding Swift files.
