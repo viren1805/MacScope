@@ -13,10 +13,9 @@ final class AgentController: ObservableObject {
     @Published private(set) var tasks: [PhoneTask] = AgentController.loadTasks()
     var onUpdate: (() -> Void)?
     private var lastBroadcast = Date.distantPast
-    private var process: Process?
+    private let runner = LocalCodexServer()
     private var lastScan = Date.distantPast
     private var scanning = false
-    private var taskToken = UUID()
     var snapshot: AgentWorkspace {
         AgentWorkspace(activityEnabled: activityEnabled, project: project, tasksEnabled: tasksEnabled,
                        activity: activity, task: task, running: running, tasks: tasks)
@@ -58,6 +57,8 @@ final class AgentController: ObservableObject {
         guard !enabled || project != nil else { return }
         tasksEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "MacScope.agentTasks")
+        if enabled { runner.warm() }
+        else if !running { runner.shutdown() }
     }
     func refresh() {
         guard activityEnabled, !scanning, Date().timeIntervalSince(lastScan) > 10 else { return }
@@ -121,100 +122,248 @@ final class AgentController: ObservableObject {
         }
         return results.sorted { $0.updated > $1.updated }
     }
+    func prepareRunner() {
+        if tasksEnabled { runner.warm() }
+    }
     func startTask(_ prompt: String) -> String {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard tasksEnabled, let project, !running, !prompt.isEmpty, prompt.utf8.count <= 16000 else {
             return "Task unavailable. Check host settings and task text."
         }
-        let candidates = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex",
-            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"]
-        guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return "Codex CLI not found" }
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else { return "Project folder unavailable" }
-        let p = Process(), input = Pipe(), output = Pipe(), errors = Pipe()
-        p.executableURL = URL(fileURLWithPath: binary)
-        p.arguments = ["--ask-for-approval", "never", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "-C", project, "-"]
-        p.currentDirectoryURL = URL(fileURLWithPath: project)
-        p.standardInput = input; p.standardOutput = output; p.standardError = errors
-        let token = UUID(); taskToken = token
-        let id = token.uuidString
-        var buffer = Data()
-        var lastText: String?
-        let readQueue = DispatchQueue(label: "MacScope.codex.events")
-        func consume(_ data: Data) {
-            buffer.append(data)
-            if buffer.count > 1048576 { buffer.removeAll(); return }
-            while let newline = buffer.firstIndex(of: 10) {
-                let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
-                guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                      let type = event["type"] as? String else { continue }
-                let item = event["item"] as? [String: Any]
-                let itemType = item?["type"] as? String
-                let text = item?["text"] as? String
-                if let text, itemType == "agent_message" { lastText = String(text.suffix(4000)) }
-                let status = type == "turn.completed" || type == "turn.failed" ? (lastText ?? type)
-                    : text.map { String($0.suffix(4000)) } ?? (itemType ?? type).replacingOccurrences(of: "_", with: " ")
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.taskToken == token else { return }
-                    self.task = AgentActivity(id: id, provider: "Codex", project: URL(fileURLWithPath: project).lastPathComponent,
-                                              summary: status, updated: Date())
-                    self.publishTask(id: id, status: "Running", result: status)
-                }
-            }
+        guard FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else {
+            return "Project folder unavailable"
         }
-        do { try p.run() } catch { return "Could not launch Codex: " + error.localizedDescription }
-        let errorGroup = DispatchGroup()
-        var errorTail = Data()
-        errorGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
-            defer { errorGroup.leave() }
-            while true {
-                let chunk = errors.fileHandleForReading.availableData
-                if chunk.isEmpty { break }
-                errorTail.append(chunk)
-                if errorTail.count > 6000 { errorTail = Data(errorTail.suffix(6000)) }
-            }
-        }
-        process = p; running = true
-        task = AgentActivity(id: id, provider: "Codex", project: URL(fileURLWithPath: project).lastPathComponent, summary: "Starting task", updated: Date())
-        tasks.insert(PhoneTask(id: id, prompt: prompt, project: URL(fileURLWithPath: project).lastPathComponent,
-                               status: "Running", result: "Starting task", created: Date(), updated: Date()), at: 0)
+        guard LocalCodexServer.binary != nil else { return "Codex CLI not found" }
+        let id = UUID().uuidString
+        running = true
+        let name = URL(fileURLWithPath: project).lastPathComponent
+        task = AgentActivity(id: id, provider: "Codex", project: name, summary: "Starting locally", updated: Date())
+        tasks.insert(PhoneTask(id: id, prompt: prompt, project: name, status: "Running",
+                               result: "Starting locally", created: Date(), updated: Date()), at: 0)
         if tasks.count > 30 { tasks.removeLast(tasks.count - 30) }
         saveTasks(); onUpdate?()
-        readQueue.async {
-            while true {
-                let data = output.fileHandleForReading.availableData
-                if data.isEmpty { break }
-                consume(data)
-            }
-            p.waitUntilExit()
-            errorGroup.wait()
-            let diagnostic = String(decoding: errorTail, as: UTF8.self)
-                .replacingOccurrences(of: "(?i)(bearer\\s+|sk-[A-Za-z0-9_-]{8,}|api[_-]?key[=:]\\s*)[^\\s]+", with: "[redacted]", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.taskToken == token else { return }
-                self.running = false; self.process = nil
-                let prefix = p.terminationStatus == 0 ? "Completed" : "Stopped or failed (exit \(p.terminationStatus))"
-                self.task?.summary = prefix + "\n" + (self.task?.summary ?? "")
-                if p.terminationStatus != 0, !diagnostic.isEmpty {
-                    self.task?.summary = prefix + "\n" + String(diagnostic.suffix(2000))
-                }
-                self.task?.updated = Date()
-                self.publishTask(id: id, status: p.terminationStatus == 0 ? "Completed" : "Failed",
-                                 result: self.task?.summary ?? "", persist: true)
-            }
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            defer { try? input.fileHandleForWriting.close() }
-            do { try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8)) }
-            catch { if p.isRunning { p.terminate() } }
-        }
-        return "Codex task started"
+        runner.start(project: project, prompt: prompt, update: { [weak self] status in
+            guard let self, self.running else { return }
+            self.task?.summary = status; self.task?.updated = Date()
+            self.publishTask(id: id, status: "Running", result: status)
+        }, finish: { [weak self] status, result in
+            guard let self else { return }
+            self.running = false
+            if !self.tasksEnabled { self.runner.shutdown() }
+            self.task?.summary = result; self.task?.updated = Date()
+            self.publishTask(id: id, status: status, result: result, persist: true)
+        })
+        return "Local Codex task submitted"
     }
     func stopTask() -> String {
-        guard let process, process.isRunning else { return "No task running" }
-        process.terminate()
+        guard running else { return "No task running" }
+        runner.interrupt()
         return "Stop requested"
+    }
+}
+
+// Own a local stdio app-server. Model inference still uses the configured Codex provider.
+private final class LocalCodexServer {
+    static var binary: String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", home + "/.local/bin/codex",
+         home + "/.npm-global/bin/codex",
+         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    private let queue = DispatchQueue(label: "MacScope.local-codex")
+    private var process: Process?
+    private var input: FileHandle?
+    private var generation = UUID()
+    private var ready = false
+    private var waiters: [(String?) -> Void] = []
+    private var nextID = 0
+    private var pending: [Int: ([String: Any]?, String?) -> Void] = [:]
+    private var buffer = Data()
+    private var active: UUID?
+    private var threadID: String?
+    private var turnID: String?
+    private var stopRequested = false
+    private var text = ""
+    private var update: ((String) -> Void)?
+    private var finish: ((String, String) -> Void)?
+
+    func warm() {
+        queue.async { self.ensureReady { _ in } }
+    }
+    func shutdown() {
+        queue.async {
+            guard self.active == nil else { return }
+            self.failServer("Local Codex stopped")
+        }
+    }
+    private func ensureReady(_ callback: @escaping (String?) -> Void) {
+        if ready { callback(nil); return }
+        waiters.append(callback)
+        guard process == nil else { return }
+        guard let binary = Self.binary else { failServer("Codex CLI not found"); return }
+        let p = Process(), stdin = Pipe(), stdout = Pipe()
+        p.executableURL = URL(fileURLWithPath: binary)
+        p.arguments = ["app-server", "--stdio"]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = FileManager.default.homeDirectoryForCurrentUser.path + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
+        p.environment = env
+        p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { failServer("Could not start local Codex: " + error.localizedDescription); return }
+        let token = UUID()
+        generation = token; process = p; input = stdin.fileHandleForWriting; buffer = Data()
+        DispatchQueue.global(qos: .userInitiated).async {
+            while true {
+                let data = stdout.fileHandleForReading.availableData
+                if data.isEmpty { break }
+                self.queue.async {
+                    guard self.generation == token else { return }
+                    self.receive(data)
+                }
+            }
+            p.waitUntilExit()
+            self.queue.async {
+                guard self.generation == token else { return }
+                self.failServer("Local Codex exited (code \(p.terminationStatus)). Check Codex sign-in and installation.")
+            }
+        }
+        request("initialize", ["clientInfo": ["name": "macscope", "title": "MacScope", "version": "1.0"]]) { result, error in
+            if let error { self.failServer(error); return }
+            guard result != nil else { self.failServer("Codex initialization failed"); return }
+            self.notify("initialized", [:])
+            self.ready = true
+            let callbacks = self.waiters; self.waiters = []
+            callbacks.forEach { $0(nil) }
+        }
+    }
+    private func write(_ object: [String: Any]) -> Bool {
+        guard let input, var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
+        data.append(10)
+        do { try input.write(contentsOf: data); return true } catch { return false }
+    }
+    private func notify(_ method: String, _ params: [String: Any]) {
+        _ = write(["method": method, "params": params])
+    }
+    private func request(_ method: String, _ params: [String: Any],
+                         _ callback: @escaping ([String: Any]?, String?) -> Void) {
+        nextID += 1
+        let id = nextID
+        pending[id] = callback
+        guard write(["id": id, "method": method, "params": params]) else {
+            pending.removeValue(forKey: id)?(nil, "Could not contact local Codex")
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 45) {
+            guard self.pending[id] != nil else { return }
+            self.failServer("Local Codex timed out during \(method)")
+        }
+    }
+    private func receive(_ data: Data) {
+        buffer.append(data)
+        guard buffer.count < 8 * 1024 * 1024 else { failServer("Codex response exceeded the buffer limit"); return }
+        while let newline = buffer.firstIndex(of: 10) {
+            let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            if let method = obj["method"] as? String, let id = obj["id"] {
+                // Never approve unexpected server requests automatically.
+                _ = write(["id": id, "error": ["code": -32601, "message": "Interactive approval is unavailable"]])
+                _ = method
+            } else if let id = obj["id"] as? Int {
+                let error = (obj["error"] as? [String: Any])?["message"] as? String
+                pending.removeValue(forKey: id)?(obj["result"] as? [String: Any], error)
+            } else if let method = obj["method"] as? String, let params = obj["params"] as? [String: Any] {
+                event(method, params)
+            }
+        }
+    }
+    private func report(_ message: String) {
+        if let update { DispatchQueue.main.async { update(message) } }
+    }
+    private func complete(_ status: String, _ result: String) {
+        let callback = finish
+        active = nil; threadID = nil; turnID = nil; stopRequested = false
+        update = nil; finish = nil; text = ""
+        if let callback { DispatchQueue.main.async { callback(status, result) } }
+    }
+    private func failServer(_ message: String) {
+        generation = UUID(); ready = false
+        try? input?.close(); input = nil
+        if let process, process.isRunning { process.terminate() }
+        process = nil; pending.removeAll(); buffer = Data()
+        let callbacks = waiters; waiters = []
+        callbacks.forEach { $0(message) }
+        if active != nil { complete("Failed", message) }
+    }
+    func start(project: String, prompt: String, update: @escaping (String) -> Void,
+               finish: @escaping (String, String) -> Void) {
+        queue.async {
+            guard self.active == nil else {
+                DispatchQueue.main.async { finish("Failed", "Local Codex is busy") }; return
+            }
+            let token = UUID()
+            self.active = token; self.update = update; self.finish = finish
+            self.text = ""; self.stopRequested = false
+            self.ensureReady { error in
+                guard self.active == token else { return }
+                if let error { self.complete("Failed", error); return }
+                if self.stopRequested { self.complete("Interrupted", "Stopped before starting"); return }
+                self.report("Starting local Codex session")
+                self.request("thread/start", ["cwd": project, "sandbox": "workspace-write", "approvalPolicy": "never"]) { result, error in
+                    guard self.active == token else { return }
+                    guard let thread = result?["thread"] as? [String: Any], let id = thread["id"] as? String else {
+                        self.complete("Failed", error ?? "Codex could not start a thread"); return
+                    }
+                    self.threadID = id
+                    if self.stopRequested { self.complete("Interrupted", "Stopped before starting"); return }
+                    self.request("turn/start", ["threadId": id, "input": [["type": "text", "text": prompt]]]) { result, error in
+                        guard self.active == token else { return }
+                        guard let turn = result?["turn"] as? [String: Any], let turnID = turn["id"] as? String else {
+                            self.complete("Failed", error ?? "Codex could not start the task"); return
+                        }
+                        self.turnID = turnID
+                        if self.stopRequested { self.sendInterrupt() }
+                    }
+                }
+            }
+        }
+    }
+    private func event(_ method: String, _ params: [String: Any]) {
+        guard active != nil, let threadID, params["threadId"] as? String == threadID else { return }
+        switch method {
+        case "item/agentMessage/delta":
+            if let delta = params["delta"] as? String {
+                text = String((text + delta).suffix(4000)); report(text)
+            }
+        case "item/started", "item/completed":
+            if let item = params["item"] as? [String: Any], let type = item["type"] as? String {
+                if type == "agentMessage", let message = item["text"] as? String {
+                    text = String(message.suffix(4000)); report(text)
+                } else if method == "item/started" {
+                    report(type.replacingOccurrences(of: "_", with: " "))
+                }
+            }
+        case "turn/completed":
+            let turn = params["turn"] as? [String: Any] ?? [:]
+            let status = turn["status"] as? String
+            let error = (turn["error"] as? [String: Any])?["message"] as? String
+            if status == "completed" { complete("Completed", text.isEmpty ? "Task completed" : text) }
+            else if status == "interrupted" { complete("Interrupted", text.isEmpty ? "Task stopped" : text) }
+            else { complete("Failed", error ?? (text.isEmpty ? "Codex task failed" : text)) }
+        default: break
+        }
+    }
+    func interrupt() {
+        queue.async {
+            guard self.active != nil else { return }
+            self.stopRequested = true
+            if self.turnID != nil { self.sendInterrupt() }
+        }
+    }
+    private func sendInterrupt() {
+        guard let threadID, let turnID else { return }
+        request("turn/interrupt", ["threadId": threadID, "turnId": turnID]) { _, error in
+            if let error { self.report("Stop request failed: " + error) }
+        }
     }
 }

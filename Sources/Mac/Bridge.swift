@@ -58,6 +58,7 @@ final class Bridge: ObservableObject {
     func start() {
         guard timer == nil else { return }
         agents.onUpdate = { [weak self] in self?.broadcastWorkspace() }
+        agents.prepareRunner()
         prepareFolders()
         claudeConfigured = claudeSetup.isEnabled()
         if claudeConfigured {

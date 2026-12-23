@@ -38,7 +38,7 @@ MacScopeHost can query the installed Codex CLI through its app-server for live a
 
 In MacScopeHost, enable **Share recent Claude and Codex activity** to share previews of recent local session logs with paired devices. These previews can contain prompts and code. The Agents tab shows the latest recorded activity and its update time. It reads Claude Code and Codex CLI session files when available. It cannot inspect standalone cloud chats or guarantee that a session is still running.
 
-To start Codex tasks, choose a project folder in MacScopeHost and enable **Allow phone to start Codex tasks**. Open **Agents** on the phone, tap **New task**, enter a prompt, and start it. The host runs a separate `codex exec` session in that folder with the workspace-write sandbox and approvals set to never. Tasks can modify project files. Operations requiring approval cannot be approved in this mode. The phone shows progress and the latest response, and can request a stop. The CLI must be installed and signed in. Phone tasks do not join an existing Codex conversation. Changing the project disables phone task access until you enable it again.
+To start Codex tasks, choose a project folder in MacScopeHost and enable **Allow phone to start Codex tasks**. Open **Agents** on the phone, tap **New task**, enter a prompt, and start it. The host keeps a local Codex app-server process warm and sends each task over local stdin and stdout. It starts a separate thread in the selected folder with the workspace-write sandbox and approvals set to never. Tasks can modify project files. Operations requiring approval cannot be approved in this mode. The phone shows progress and the latest response, and can request a stop. The CLI must be installed and signed in. Phone tasks do not join an existing Codex conversation. Changing the project disables phone task access until you enable it again. File operations run on the Mac. Model inference uses the configured Codex provider and normally requires internet access. MacScope does not send tasks through the ChatGPT app interface. A standalone Codex CLI is preferred, with the CLI bundled in ChatGPT for Mac available as a fallback.
 
 ## Claude usage
 
@@ -70,7 +70,7 @@ Requests wait up to 80 seconds for a decision. On timeout the hook returns no de
 
 ## Scope
 
-MacScope cannot intercept arbitrary ChatGPT, Claude Desktop, or VS Code permission dialogs. The current phone task runner uses Codex CLI noninteractive execution. Interactive Codex approvals and a VS Code extension are future integrations. Other ChatGPT subscription usage is available in ChatGPT Settings → Usage. No credentials are scraped. Background push notifications are not implemented.
+MacScope cannot intercept arbitrary ChatGPT, Claude Desktop, or VS Code permission dialogs. Interactive Codex approvals and a VS Code extension are future integrations. Other ChatGPT subscription usage is available in ChatGPT Settings → Usage. No credentials are scraped. Background push notifications are not implemented.
 
 ## Build and verify
 
