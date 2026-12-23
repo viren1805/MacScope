@@ -31,7 +31,7 @@ Use **End session** in the Screen tab to stop sharing and disable control on the
 
 ## Mac Siri
 
-In macOS Siri settings, set the Siri keyboard shortcut to **Control–Option–Command–S**. Enable **Type to Siri** under Accessibility → Siri if desired. In MacScopeHost, enable **Allow paired devices to activate Siri** and grant Accessibility permission. The **Siri** tab on the phone can send that shortcut to the Mac. Open the Screen tab to see the Siri interface. MacScope does not relay microphone audio or Siri responses directly.
+Enable Siri in macOS System Settings. In MacScopeHost, enable **Allow paired devices to open Siri**. The **Siri** tab on the phone opens the installed Siri app on the Mac. Open the Screen tab to see the Siri interface and type a request with remote control enabled. Screen viewing and control require their own permissions. MacScope does not relay microphone audio or Siri responses directly.
 
 ## Live monitoring
 

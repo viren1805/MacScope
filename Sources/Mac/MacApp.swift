@@ -46,9 +46,9 @@ import AppKit
                     .font(.caption).foregroundStyle(.secondary)
                 Divider()
                 Text("Mac Siri").font(.headline)
-                Text("Set Siri’s keyboard shortcut to Control–Option–Command–S in macOS System Settings. Enable Type to Siri in Accessibility if needed.")
+                Text("Allow paired devices to open the Siri app on this Mac. Siri must be enabled in System Settings.")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("Allow paired devices to activate Siri", isOn: Binding(
+                Toggle("Allow paired devices to open Siri", isOn: Binding(
                     get: { bridge.siriEnabled }, set: { bridge.setSiriAccess($0) }))
                 Text(bridge.siriStatus).font(.caption.monospaced()).foregroundStyle(.secondary)
                 Divider()

@@ -550,11 +550,11 @@ struct Dashboard: View {
         let access = client.snapshot.siriAccess
         return box {
             tag("MAC SIRI", "waveform.circle", cyan)
-            Text("Activate Siri on your Mac").font(.title3.bold())
+            Text("Open Siri on your Mac").font(.title3.bold())
             detail(access?.status ?? "Update MacScopeHost to enable Siri access.")
-            Button("Activate Siri") { client.send(Command("openSiri")) }
+            Button("Open Siri") { client.send(Command("openSiri")) }
                 .buttonStyle(.borderedProminent).tint(cyan).disabled(access?.enabled != true)
-            Text("Configure the Siri shortcut on your Mac first. Open Screen to see Siri and type a request if Type to Siri is enabled.")
+            Text("Enable Siri access in MacScopeHost first. Open Screen to see Siri and enter a request.")
                 .font(.caption).foregroundStyle(muted)
             Button("Open Mac screen") { tab = 7 }.buttonStyle(.bordered)
         }

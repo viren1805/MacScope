@@ -303,8 +303,9 @@ final class Bridge: ObservableObject {
             return
         }
         if command.kind == "openSiri" {
-            let reply = activateSiri()
-            queue.async { stream?.send(Message("result", text: reply)) }
+            openSiri { [weak self] reply in
+                self?.queue.async { stream?.send(Message("result", text: reply)) }
+            }
             return
         }
         if command.kind == "screenFrame" {
@@ -342,25 +343,41 @@ final class Bridge: ObservableObject {
     }
     func setSiriAccess(_ enabled: Bool) {
         guard enabled else { siriEnabled = false; siriStatus = "Siri access off"; return }
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        guard AXIsProcessTrustedWithOptions(options) else {
+        guard siriApplication() != nil else {
             siriEnabled = false
-            siriStatus = "Grant Accessibility permission, then enable Siri access again."
+            siriStatus = "Siri was not found on this Mac."
             return
         }
-        siriEnabled = true; siriStatus = "Ready · ⌃⌥⌘S"
+        siriEnabled = true
+        siriStatus = "Ready · Open Siri"
     }
-    private func activateSiri() -> String {
-        guard siriEnabled, AXIsProcessTrusted() else { return "Enable Siri access in MacScopeHost first." }
-        // The user configures this exact shortcut in macOS Siri settings.
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 1, keyDown: down) else {
-                return "Could not send Siri shortcut."
-            }
-            event.flags = [.maskControl, .maskAlternate, .maskCommand]
-            event.post(tap: .cghidEventTap)
+    private func siriApplication() -> URL? {
+        // Prefer the Siri AI app when installed. Older macOS versions use the Siri launcher.
+        let candidates = [
+            ("/System/Applications/Siri AI.app", "com.apple.campo"),
+            ("/System/Applications/Siri.app", "com.apple.siri.launcher"),
+            ("/System/Library/CoreServices/Siri.app", "com.apple.Siri")
+        ]
+        for (path, identifier) in candidates {
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            if Bundle(url: url)?.bundleIdentifier == identifier { return url }
         }
-        return "Siri shortcut sent to Mac."
+        return nil
+    }
+    private func openSiri(completion: @escaping (String) -> Void) {
+        guard siriEnabled else { completion("Enable Siri access in MacScopeHost first."); return }
+        guard let url = siriApplication() else { completion("Siri was not found on this Mac."); return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                if let error {
+                    completion("Could not open Siri: \(error.localizedDescription)")
+                } else {
+                    completion("Siri opened on your Mac.")
+                }
+            }
+        }
     }
     func setScreenSharing(_ enabled: Bool) {
         screenGeneration = UUID()
