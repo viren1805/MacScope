@@ -1,0 +1,179 @@
+import Foundation
+import CryptoKit
+import Network
+import Security
+
+struct AppProcess: Codable, Identifiable, Hashable {
+    var id: Int32 { pid }
+    var pid: Int32
+    var name: String
+    var bundle: String
+    var cpu: Double
+    var memoryMB: Double
+}
+struct Approval: Codable, Identifiable, Hashable {
+    var id: String
+    var provider: String
+    var title: String
+    var detail: String
+    var created: Date
+}
+struct Usage: Codable, Identifiable, Hashable {
+    var id: String { provider + ":" + window }
+    var provider: String
+    var window: String
+    var percent: Double
+    var resets: Date?
+    var updated: Date
+}
+struct Snapshot: Codable {
+    var host: String
+    var cpu: Double
+    var memoryUsed: UInt64
+    var memoryTotal: UInt64
+    var thermal: String
+    var temperature: Double?
+    var uptime: Double
+    var cores: Int
+    var processes: [AppProcess]
+    var approvals: [Approval]
+    var usage: [Usage]
+    var timestamp: Date
+}
+struct Command: Codable {
+    var kind: String
+    var pid: Int32?
+    var bundle: String?
+    var requestID: String?
+    var allow: Bool?
+    init(_ kind: String, pid: Int32? = nil, bundle: String? = nil, requestID: String? = nil, allow: Bool? = nil) {
+        self.kind = kind; self.pid = pid; self.bundle = bundle; self.requestID = requestID; self.allow = allow
+    }
+}
+struct Message: Codable {
+    var kind: String
+    var snapshot: Snapshot?
+    var command: Command?
+    var text: String?
+    init(_ kind: String, snapshot: Snapshot? = nil, command: Command? = nil, text: String? = nil) {
+        self.kind = kind; self.snapshot = snapshot; self.command = command; self.text = text
+    }
+}
+private struct Envelope: Codable { var sequence: UInt64; var message: Message }
+
+func randomBytes(_ count: Int) -> Data {
+    var bytes = [UInt8](repeating: 0, count: count)
+    precondition(SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess)
+    return Data(bytes)
+}
+func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+func unhex(_ string: String) -> Data? {
+    let s = Array(string.filter { !$0.isWhitespace && $0 != "-" })
+    guard s.count == 64 else { return nil }
+    var data = Data()
+    for i in stride(from: 0, to: s.count, by: 2) {
+        guard let n = UInt8(String(s[i...i+1]), radix: 16) else { return nil }
+        data.append(n)
+    }
+    return data
+}
+
+// A length-prefixed stream. Each connection uses fresh keys and strictly increasing counters.
+final class SecureStream {
+    private let connection: NWConnection
+    private let queue: DispatchQueue
+    private let secret: Data
+    private let server: Bool
+    private var buffer = Data()
+    private var challenge = Data()
+    private var sendKey: SymmetricKey?
+    private var receiveKey: SymmetricKey?
+    private var sent: UInt64 = 0
+    private var received: UInt64 = 0
+    private(set) var authenticated = false
+    var onMessage: ((Message) -> Void)?
+    var onClose: (() -> Void)?
+    init(_ connection: NWConnection, secret: Data, server: Bool, queue: DispatchQueue) {
+        self.connection = connection; self.secret = secret; self.server = server; self.queue = queue
+    }
+    func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                if self.server {
+                    self.challenge = randomBytes(32)
+                    self.deriveKeys()
+                    self.frame(self.challenge)
+                }
+                self.read()
+            case .failed, .cancelled: self.onClose?()
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+    }
+    private func deriveKeys() {
+        let root = SymmetricKey(data: secret)
+        let c2m = HKDF<SHA256>.deriveKey(inputKeyMaterial: root, salt: challenge, info: Data("MacScope c2m v1".utf8), outputByteCount: 32)
+        let m2c = HKDF<SHA256>.deriveKey(inputKeyMaterial: root, salt: challenge, info: Data("MacScope m2c v1".utf8), outputByteCount: 32)
+        sendKey = server ? m2c : c2m
+        receiveKey = server ? c2m : m2c
+    }
+    private func frame(_ payload: Data) {
+        var size = UInt32(payload.count).bigEndian
+        var packet = Data(bytes: &size, count: 4)
+        packet.append(payload)
+        connection.send(content: packet, completion: .contentProcessed { [weak self] error in
+            if error != nil { self?.close() }
+        })
+    }
+    func send(_ message: Message) {
+        guard let key = sendKey,
+              let data = try? JSONEncoder().encode(Envelope(sequence: sent, message: message)),
+              let box = try? ChaChaPoly.seal(data, using: key) else { return }
+        sent += 1
+        frame(box.combined)
+    }
+    private func read() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self else { return }
+            if let data { self.buffer.append(data) }
+            while self.buffer.count >= 4 {
+                let n = self.buffer.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                guard n > 0 && n <= 1_048_576 else { self.close(); return }
+                guard self.buffer.count >= 4 + Int(n) else { break }
+                let body = Data(self.buffer.dropFirst(4).prefix(Int(n)))
+                self.buffer.removeFirst(4 + Int(n))
+                guard self.consume(body) else { self.close(); return }
+            }
+            if done || error != nil { self.close() } else { self.read() }
+        }
+    }
+    private func consume(_ body: Data) -> Bool {
+        if !server && challenge.isEmpty {
+            guard body.count == 32 else { return false }
+            challenge = body; deriveKeys()
+            send(Message("hello"))
+            return true
+        }
+        guard let key = receiveKey, let box = try? ChaChaPoly.SealedBox(combined: body),
+              let plain = try? ChaChaPoly.open(box, using: key),
+              let envelope = try? JSONDecoder().decode(Envelope.self, from: plain),
+              envelope.sequence == received else { return false }
+        received += 1
+        if !authenticated {
+            if server {
+                guard envelope.message.kind == "hello" else { return false }
+                authenticated = true
+                onMessage?(envelope.message)
+            } else {
+                guard envelope.message.kind == "snapshot" else { return false }
+                authenticated = true
+                onMessage?(envelope.message)
+            }
+        } else { onMessage?(envelope.message) }
+        return true
+    }
+    func close() { connection.cancel() }
+}
