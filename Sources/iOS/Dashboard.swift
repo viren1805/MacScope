@@ -240,7 +240,7 @@ struct Dashboard: View {
                     }.font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
                 }
                 if !s.usage.contains(where: { $0.provider == "Claude" }) {
-                    detail("Enable Claude usage in MacScopeHost, then use Claude Code.")
+                    detail(claudeHint)
                 }
             }
         }
@@ -365,7 +365,7 @@ struct Dashboard: View {
             tag(provider.uppercased(), "sparkles", color)
             if windows.isEmpty {
                 detail(provider == "Claude"
-                    ? "Enable Claude usage in MacScopeHost, then send a message in Claude Code."
+                    ? claudeHint
                     : "Check Codex sign-in and the usage switch in MacScopeHost.")
             }
             ForEach(windows) { u in
@@ -382,6 +382,16 @@ struct Dashboard: View {
                 (Text("Reported ") + Text(u.updated, style: .relative))
                     .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
             }
+        }
+    }
+    private var claudeHint: String {
+        if client.snapshot.claudeState == "noLimits" {
+            return "Setup enabled · Claude Code ran without reporting account limits. Check your plan and Claude Code sign-in."
+        }
+        switch client.snapshot.claudeConfigured {
+        case true?: return "Setup enabled · Waiting for Claude Code to report usage. Restart Claude Code and send a message."
+        case false?: return "Enable Claude usage in MacScopeHost, then use Claude Code."
+        case nil: return "Update MacScopeHost to see Claude setup status."
         }
     }
     private var apps: some View {

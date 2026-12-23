@@ -85,6 +85,8 @@ struct Snapshot: Codable {
     var timestamp: Date
     var hardware: Hardware? = nil
     var allProcesses: [ProcessSample]? = nil
+    var claudeConfigured: Bool? = nil
+    var claudeState: String? = nil
 }
 struct Command: Codable {
     var kind: String

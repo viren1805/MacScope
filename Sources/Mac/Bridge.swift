@@ -5,6 +5,7 @@ import Network
 import Security
 
 final class Bridge: ObservableObject {
+    private struct ClaudeReport: Decodable { var updated: Double; var hasLimits: Bool }
     @Published var pairingKey = ""
     @Published var status = "Starting"
     @Published var clients = 0
@@ -53,6 +54,10 @@ final class Bridge: ObservableObject {
         guard timer == nil else { return }
         prepareFolders()
         claudeConfigured = claudeSetup.isEnabled()
+        if claudeConfigured {
+            do { try claudeSetup.refreshInstalledScript() }
+            catch { claudeMessage = error.localizedDescription }
+        }
         secret = loadSecret()
         pairingKey = hex(secret)
         sensorEnabled = sensorPath != nil
@@ -183,6 +188,14 @@ final class Bridge: ObservableObject {
             let age = now.timeIntervalSince($0.updated)
             return age >= 0 && age < 86400 && ($0.resets == nil || $0.resets! > now)
         }
+        snap.claudeConfigured = claudeConfigured
+        let report = (try? Data(contentsOf: usageFolder.appendingPathComponent("claude-status.json")))
+            .flatMap { try? JSONDecoder().decode(ClaudeReport.self, from: $0) }
+        if !claudeConfigured { snap.claudeState = "disabled" }
+        else if reported.contains(where: { $0.provider == "Claude" }) { snap.claudeState = "live" }
+        else if let report, Date().timeIntervalSince1970 - report.updated < 86400, !report.hasLimits {
+            snap.claudeState = "noLimits"
+        } else { snap.claudeState = "waiting" }
         snap.usage = Dictionary(grouping: reported, by: \.id).values
             .compactMap { $0.max(by: { $0.updated < $1.updated }) }
             .sorted { $0.id < $1.id }

@@ -19,9 +19,22 @@ def number(value):
 
 def write_usage(data, root):
     limits = data.get("rate_limits")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Record only whether the status line ran and supplied limits.
+    status = {"updated": time.time(), "hasLimits": isinstance(limits, dict) and any(
+        isinstance(limits.get(key), dict) and number(limits[key].get("used_percentage"))
+        for key in ("five_hour", "seven_day", "spend_limit"))}
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".claude-status-", delete=False) as file:
+            name = file.name
+            json.dump(status, file)
+        os.replace(name, root / "claude-status.json")
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)
     if not isinstance(limits, dict):
         return
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for key, label in (("five_hour", "5 hour"), ("seven_day", "Weekly"), ("spend_limit", "Spend")):
         window = limits.get(key)
         if not isinstance(window, dict):

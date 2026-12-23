@@ -66,6 +66,17 @@ struct ClaudeUsageSetup {
               let object = try? readObject(settings), let status = object["statusLine"] as? [String: Any] else { return false }
         return status["command"] as? String == command
     }
+    func refreshInstalledScript() throws {
+        guard isEnabled() else { return }
+        guard let resource = resourceOverride ?? Bundle.main.url(forResource: "claude_usage", withExtension: "py") else {
+            throw SetupError.missingResource
+        }
+        let data = try Data(contentsOf: resource)
+        if (try? Data(contentsOf: script)) != data {
+            try data.write(to: script, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: script.path)
+        }
+    }
     func enable() throws {
         if isEnabled() { return }
         let bytes = try currentBytes()
