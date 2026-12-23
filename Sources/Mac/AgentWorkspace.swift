@@ -111,11 +111,11 @@ final class AgentController: ObservableObject {
         guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return "Codex CLI not found" }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else { return "Project folder unavailable" }
-        let p = Process(), input = Pipe(), output = Pipe()
+        let p = Process(), input = Pipe(), output = Pipe(), errors = Pipe()
         p.executableURL = URL(fileURLWithPath: binary)
-        p.arguments = ["--ask-for-approval", "never", "exec", "--json", "--sandbox", "workspace-write", "-C", project, "-"]
+        p.arguments = ["--ask-for-approval", "never", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "-C", project, "-"]
         p.currentDirectoryURL = URL(fileURLWithPath: project)
-        p.standardInput = input; p.standardOutput = output; p.standardError = FileHandle.nullDevice
+        p.standardInput = input; p.standardOutput = output; p.standardError = errors
         let token = UUID(); taskToken = token
         let id = token.uuidString
         var buffer = Data()
@@ -142,6 +142,18 @@ final class AgentController: ObservableObject {
             }
         }
         do { try p.run() } catch { return "Could not launch Codex: " + error.localizedDescription }
+        let errorGroup = DispatchGroup()
+        var errorTail = Data()
+        errorGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            defer { errorGroup.leave() }
+            while true {
+                let chunk = errors.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                errorTail.append(chunk)
+                if errorTail.count > 6000 { errorTail = Data(errorTail.suffix(6000)) }
+            }
+        }
         process = p; running = true
         task = AgentActivity(id: id, provider: "Codex", project: URL(fileURLWithPath: project).lastPathComponent, summary: "Starting task", updated: Date())
         readQueue.async {
@@ -151,11 +163,18 @@ final class AgentController: ObservableObject {
                 consume(data)
             }
             p.waitUntilExit()
+            errorGroup.wait()
+            let diagnostic = String(decoding: errorTail, as: UTF8.self)
+                .replacingOccurrences(of: "(?i)(bearer\\s+|sk-[A-Za-z0-9_-]{8,}|api[_-]?key[=:]\\s*)[^\\s]+", with: "[redacted]", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.taskToken == token else { return }
                 self.running = false; self.process = nil
                 let prefix = p.terminationStatus == 0 ? "Completed" : "Stopped or failed (exit \(p.terminationStatus))"
                 self.task?.summary = prefix + "\n" + (self.task?.summary ?? "")
+                if p.terminationStatus != 0, !diagnostic.isEmpty {
+                    self.task?.summary = prefix + "\n" + String(diagnostic.suffix(2000))
+                }
                 self.task?.updated = Date()
             }
         }
