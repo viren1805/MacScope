@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private let ink = Color(red: 0.035, green: 0.055, blue: 0.075)
 private let panel = Color(red: 0.065, green: 0.09, blue: 0.115)
@@ -27,7 +28,8 @@ struct Dashboard: View {
     @State private var composeTask = false
     @State private var taskPrompt = ""
     private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
-                        ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link"), ("Agents", "terminal")]
+                        ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link"), ("Agents", "terminal"),
+                        ("Screen", "display")]
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
@@ -46,6 +48,7 @@ struct Dashboard: View {
                             case 3: if client.connected { aiUsage } else { disconnected }
                             case 4: if client.connected { inbox } else { disconnected }
                             case 6: if client.connected { agents } else { disconnected }
+                            case 7: if client.connected { RemoteScreenView(client: client) } else { disconnected }
                             default: link
                             }
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -668,6 +671,103 @@ private struct GridBackground: View {
             for x in stride(from: 0.0, through: size.width, by: 28) { p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: size.height)) }
             for y in stride(from: 0.0, through: size.height, by: 28) { p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: size.width, y: y)) }
             ctx.stroke(p, with: .color(line.opacity(0.22)), lineWidth: 0.5)
+        }
+    }
+}
+
+private struct RemoteScreenView: View {
+    @ObservedObject var client: ScopeClient
+    @State private var rightClick = false
+    @State private var cursor = CGPoint(x: 0.5, y: 0.5)
+    @State private var keyboard = false
+    @State private var typed = ""
+    private var access: ScreenAccess? { client.snapshot.screenAccess }
+    private func send(_ input: ScreenInput) {
+        guard access?.sharing == true, access?.control == true else { return }
+        var command = Command("screenInput"); command.screenInput = input
+        client.send(command)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("REMOTE DISPLAY", systemImage: "display").font(.caption.monospaced().bold()).foregroundStyle(cyan)
+            if access?.sharing == true {
+                if let frame = client.screenFrame, let image = UIImage(data: frame.jpeg) {
+                    let ratio = CGFloat(frame.width) / CGFloat(max(1, frame.height))
+                    GeometryReader { geo in
+                        let width = min(geo.size.width, geo.size.height * ratio)
+                        let height = width / ratio
+                        Image(uiImage: image).resizable()
+                            .frame(width: width, height: height)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0).onEnded { gesture in
+                                func normalized(_ p: CGPoint) -> CGPoint {
+                                    CGPoint(x: min(1, max(0, p.x / max(1, width))),
+                                            y: min(1, max(0, p.y / max(1, height))))
+                                }
+                                let a = normalized(gesture.startLocation), b = normalized(gesture.location)
+                                cursor = b
+                                let moved = hypot(gesture.translation.width, gesture.translation.height) > 8
+                                send(ScreenInput(action: moved ? "drag" : rightClick ? "rightClick" : "click",
+                                                 x: a.x, y: a.y, endX: b.x, endY: b.y))
+                            })
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(height: min(340, max(100, UIScreen.main.bounds.width / ratio)))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .background(ink)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(line, lineWidth: 1))
+                } else {
+                    Text(client.screenError.isEmpty ? "Waiting for Mac display…" : client.screenError)
+                        .font(.caption.monospaced()).foregroundStyle(muted)
+                }
+                if access?.control == true {
+                    HStack {
+                        Toggle("Right click", isOn: $rightClick).font(.caption)
+                        Button("Scroll up") { send(ScreenInput(action: "scroll", x: cursor.x, y: cursor.y, key: "up")) }
+                        Button("Scroll down") { send(ScreenInput(action: "scroll", x: cursor.x, y: cursor.y, key: "down")) }
+                        Button { keyboard = true } label: { Image(systemName: "keyboard") }
+                    }.buttonStyle(.bordered).tint(cyan)
+                } else {
+                    Text("View only · Enable remote mouse and keyboard on the Mac to interact.")
+                        .font(.caption.monospaced()).foregroundStyle(muted)
+                }
+            } else {
+                Text(access?.status ?? "Update MacScopeHost to enable screen sharing.")
+                    .font(.caption.monospaced()).foregroundStyle(muted)
+                Text("Enable Share main display in MacScopeHost.")
+                    .font(.caption).foregroundStyle(muted)
+            }
+        }
+        .task {
+            client.screenViewing = true
+            defer { client.screenViewing = false; client.screenFrame = nil; client.screenError = "" }
+            while !Task.isCancelled {
+                if client.connected && access?.sharing == true { client.send(Command("screenFrame")) }
+                else { client.screenFrame = nil }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        .sheet(isPresented: $keyboard) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    TextField("Text to type on Mac", text: $typed, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Send text") {
+                        send(ScreenInput(action: "text", text: typed)); typed = ""; keyboard = false
+                    }.buttonStyle(.borderedProminent).tint(cyan).disabled(typed.isEmpty || typed.utf8.count > 2000)
+                    HStack {
+                        ForEach(["escape", "tab", "delete", "return"], id: \.self) { key in
+                            Button(key.capitalized) { send(ScreenInput(action: "key", key: key)) }
+                        }
+                    }.buttonStyle(.bordered)
+                    HStack {
+                        ForEach(["copy", "paste", "selectAll", "save", "undo"], id: \.self) { key in
+                            Button(key) { send(ScreenInput(action: "key", key: key)) }
+                        }
+                    }.buttonStyle(.bordered)
+                    Button("Done") { keyboard = false }
+                }.padding(20).navigationTitle("Mac keyboard").navigationBarTitleDisplayMode(.inline)
+            }
         }
     }
 }

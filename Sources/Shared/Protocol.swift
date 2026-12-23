@@ -98,6 +98,26 @@ struct Snapshot: Codable {
     var claudeConfigured: Bool? = nil
     var claudeState: String? = nil
     var agentWorkspace: AgentWorkspace? = nil
+    var screenAccess: ScreenAccess? = nil
+}
+struct ScreenAccess: Codable {
+    var sharing: Bool
+    var control: Bool
+    var status: String
+}
+struct ScreenFrame: Codable {
+    var jpeg: Data
+    var width: Int
+    var height: Int
+}
+struct ScreenInput: Codable {
+    var action: String
+    var x: Double? = nil
+    var y: Double? = nil
+    var endX: Double? = nil
+    var endY: Double? = nil
+    var text: String? = nil
+    var key: String? = nil
 }
 struct AgentActivity: Codable, Identifiable {
     var id: String
@@ -131,6 +151,7 @@ struct Command: Codable {
     var requestID: String?
     var allow: Bool?
     var prompt: String? = nil
+    var screenInput: ScreenInput? = nil
     init(_ kind: String, pid: Int32? = nil, bundle: String? = nil, requestID: String? = nil, allow: Bool? = nil) {
         self.kind = kind; self.pid = pid; self.bundle = bundle; self.requestID = requestID; self.allow = allow
     }
@@ -141,8 +162,10 @@ struct Message: Codable {
     var command: Command?
     var text: String?
     var workspace: AgentWorkspace?
-    init(_ kind: String, snapshot: Snapshot? = nil, command: Command? = nil, text: String? = nil, workspace: AgentWorkspace? = nil) {
+    var screen: ScreenFrame?
+    init(_ kind: String, snapshot: Snapshot? = nil, command: Command? = nil, text: String? = nil, workspace: AgentWorkspace? = nil, screen: ScreenFrame? = nil) {
         self.kind = kind; self.snapshot = snapshot; self.command = command; self.text = text; self.workspace = workspace
+        self.screen = screen
     }
 }
 private struct Envelope: Codable { var sequence: UInt64; var message: Message }

@@ -21,6 +21,12 @@ The pairing key is stored in Keychain. The local connection uses authenticated e
 
 Keep MacScopeHost running, the Mac awake and online, and Tailscale connected on both devices. The remote listener accepts Tailscale IPv4 peers and still requires the MacScope pairing key. No router port forwarding is needed. Tailnet access policies or university network rules may restrict connectivity. Use the host’s disable button to close remote access. See [Tailscale connection guidance](https://tailscale.com/docs/how-to/connect-to-devices).
 
+## Screen sharing and control
+
+In MacScopeHost, enable **Share main display with paired devices**. Grant Screen Recording permission in macOS System Settings if prompted, then restart MacScopeHost if macOS requests it. Open **Screen** on the iPhone to view the main display. Frames refresh approximately once per second while the tab is open.
+
+For interaction, enable **Allow remote mouse and keyboard** on the Mac and grant Accessibility permission. Tap or drag on the display, use the right-click and scroll controls, and open the keyboard for text and common shortcuts. Both switches start off when the host launches. Anyone with the pairing key and network access can view or control the screen while the corresponding switch is enabled. Private windows may be visible. Screen control is manual and does not grant Codex autonomous screen control.
+
 ## Live monitoring
 
 - Monitor shows CPU load and history, memory use and pressure, CPU temperature, system thermal state, GPU activity, storage, network rates, power, and battery when available.

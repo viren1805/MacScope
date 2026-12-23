@@ -35,6 +35,16 @@ import AppKit
                 }
                 AgentSettings(agents: bridge.agents)
                 Divider()
+                Text("Screen sharing").font(.headline)
+                Toggle("Share main display with paired devices", isOn: Binding(
+                    get: { bridge.screenSharing }, set: { bridge.setScreenSharing($0) }))
+                Toggle("Allow remote mouse and keyboard", isOn: Binding(
+                    get: { bridge.screenControl }, set: { bridge.setScreenControl($0) }))
+                    .disabled(!bridge.screenSharing)
+                Text(bridge.screenStatus).font(.caption).foregroundStyle(.secondary)
+                Text("Screen sharing can reveal private windows. Control allows clicks and typing on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
                 Text("Remote access").font(.headline)
                 Text("Connect through Tailscale using your Mac’s Tailscale IPv4 address.")
                     .font(.caption).foregroundStyle(.secondary)

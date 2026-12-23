@@ -3,6 +3,8 @@ import Foundation
 import AppKit
 import Network
 import Security
+import ScreenCaptureKit
+import ApplicationServices
 
 final class Bridge: ObservableObject {
     private struct ClaudeReport: Decodable { var updated: Double; var hasLimits: Bool }
@@ -11,6 +13,11 @@ final class Bridge: ObservableObject {
     @Published var clients = 0
     @Published var latest: Snapshot?
     @Published var sensorEnabled = false
+    @Published private(set) var screenSharing = false
+    @Published private(set) var screenControl = false
+    @Published private(set) var screenStatus = "Screen sharing off"
+    private var screenCapturing = false
+    private var screenGeneration = UUID()
     private let queue = DispatchQueue(label: "MacScope.network")
     private var listener: NWListener?
     private var remoteListener: NWListener?
@@ -225,6 +232,7 @@ final class Bridge: ObservableObject {
     }
     private func tick() {
         var snap = metrics.sample()
+        snap.screenAccess = ScreenAccess(sharing: screenSharing, control: screenControl, status: screenStatus)
         agents.refresh()
         snap.agentWorkspace = agents.snapshot
         sensors.ensureRunning()
@@ -286,6 +294,13 @@ final class Bridge: ObservableObject {
         }
     }
     private func handle(_ command: Command, stream: SecureStream?) {
+        if command.kind == "screenFrame" {
+            captureScreen(stream: stream); return
+        }
+        if command.kind == "screenInput", let input = command.screenInput {
+            if screenSharing && screenControl && AXIsProcessTrusted() { performScreenInput(input) }
+            return
+        }
         var reply = "Action unavailable"
         if command.kind == "startCodex", let prompt = command.prompt {
             reply = agents.startTask(prompt)
@@ -311,5 +326,126 @@ final class Bridge: ObservableObject {
             }
         }
         queue.async { stream?.send(Message("result", text: reply)) }
+    }
+    func setScreenSharing(_ enabled: Bool) {
+        screenGeneration = UUID()
+        guard enabled else {
+            screenSharing = false; screenControl = false; screenStatus = "Screen sharing off"; return
+        }
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+            screenStatus = "Grant Screen Recording access in System Settings, then enable sharing again."
+            return
+        }
+        screenSharing = true; screenStatus = "Sharing main display"
+    }
+    func setScreenControl(_ enabled: Bool) {
+        guard enabled else {
+            screenControl = false
+            if screenSharing { screenStatus = "Sharing main display" }
+            return
+        }
+        guard screenSharing else { return }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(options) else {
+            screenStatus = "Grant Accessibility access, then enable control again."; return
+        }
+        screenControl = true; screenStatus = "Sharing main display · control enabled"
+    }
+    private func captureScreen(stream: SecureStream?) {
+        guard screenSharing else { sendScreen(nil, error: screenStatus, stream: stream); return }
+        guard CGPreflightScreenCaptureAccess() else {
+            setScreenSharing(false); screenStatus = "Screen Recording permission is unavailable."
+            sendScreen(nil, error: screenStatus, stream: stream); return
+        }
+        guard !screenCapturing else { return }
+        screenCapturing = true
+        let generation = screenGeneration
+        Task { @MainActor in
+            defer { self.screenCapturing = false }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
+                    self.sendScreen(nil, error: "Main display unavailable.", stream: stream); return
+                }
+                let config = SCStreamConfiguration()
+                let scale = min(1.0, 1280.0 / Double(max(1, display.width)))
+                config.width = max(1, Int(Double(display.width) * scale))
+                config.height = max(1, Int(Double(display.height) * scale))
+                config.showsCursor = true
+                let image = try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config)
+                guard self.screenSharing, self.screenGeneration == generation else { return }
+                let rep = NSBitmapImageRep(cgImage: image)
+                var jpeg: Data?
+                for quality in [0.65, 0.45, 0.25] {
+                    jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+                    if let jpeg, jpeg.count < 550_000 { break }
+                }
+                guard let jpeg, jpeg.count < 550_000 else {
+                    self.sendScreen(nil, error: "Screen frame too large.", stream: stream); return
+                }
+                self.sendScreen(ScreenFrame(jpeg: jpeg, width: image.width, height: image.height), error: nil, stream: stream)
+            } catch {
+                if self.screenSharing { self.sendScreen(nil, error: error.localizedDescription, stream: stream) }
+            }
+        }
+    }
+    private func sendScreen(_ frame: ScreenFrame?, error: String?, stream: SecureStream?) {
+        queue.async { stream?.send(Message("screen", text: error, screen: frame)) }
+    }
+    private func performScreenInput(_ input: ScreenInput) {
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        func point(_ x: Double?, _ y: Double?) -> CGPoint? {
+            guard let x, let y, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else { return nil }
+            return CGPoint(x: bounds.minX + x * max(0, bounds.width - 1), y: bounds.minY + y * max(0, bounds.height - 1))
+        }
+        func mouse(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton = .left) {
+            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button)?.post(tap: .cghidEventTap)
+        }
+        switch input.action {
+        case "click", "rightClick":
+            guard let p = point(input.x, input.y) else { return }
+            if input.action == "click" { mouse(.leftMouseDown, p); mouse(.leftMouseUp, p) }
+            else { mouse(.rightMouseDown, p, .right); mouse(.rightMouseUp, p, .right) }
+        case "drag":
+            guard let a = point(input.x, input.y), let b = point(input.endX, input.endY) else { return }
+            mouse(.leftMouseDown, a)
+            for i in 1...12 {
+                let t = CGFloat(i) / 12
+                mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            }
+            mouse(.leftMouseUp, b)
+        case "scroll":
+            guard let p = point(input.x, input.y) else { return }
+            mouse(.mouseMoved, p)
+            let delta: Int32 = input.key == "up" ? 240 : -240
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        case "key":
+            let shortcuts: [String: CGKeyCode] = ["copy": 8, "paste": 9, "selectAll": 0, "save": 1, "undo": 6]
+            if let key = input.key, let code = shortcuts[key] {
+                for down in [true, false] {
+                    let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+                    event?.flags = .maskCommand
+                    event?.post(tap: .cghidEventTap)
+                }
+                return
+            }
+            let keys: [String: CGKeyCode] = ["return": 36, "delete": 51, "escape": 53, "tab": 48,
+                                             "left": 123, "right": 124, "down": 125, "up": 126]
+            guard let key = input.key, let code = keys[key] else { return }
+            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)?.post(tap: .cghidEventTap)
+            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
+        case "text":
+            guard let text = input.text, text.utf8.count <= 2000 else { return }
+            for character in text {
+                let units = Array(String(character).utf16)
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
+                    units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress!) }
+                    event.post(tap: .cghidEventTap)
+                }
+            }
+        default: break
+        }
     }
 }

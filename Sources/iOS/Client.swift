@@ -11,6 +11,9 @@ final class ScopeClient: ObservableObject {
     @Published var history: [Double] = []
     @Published var notice = ""
     @Published var pendingPrompt: String?
+    @Published var screenFrame: ScreenFrame?
+    @Published var screenError = ""
+    var screenViewing = false
     private let queue = DispatchQueue(label: "MacScope.client")
     private var browser: NWBrowser?
     private var stream: SecureStream?
@@ -72,6 +75,12 @@ final class ScopeClient: ObservableObject {
             s.onMessage = { [weak self] message in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
+                    if message.kind == "screen" {
+                        guard self.screenViewing else { return }
+                        self.screenFrame = message.screen
+                        self.screenError = message.text ?? ""
+                        return
+                    }
                     if let workspace = message.workspace {
                         self.snapshot.agentWorkspace = workspace
                         if let prompt = self.pendingPrompt, workspace.tasks?.first?.prompt == prompt {
@@ -103,6 +112,7 @@ final class ScopeClient: ObservableObject {
                     guard let self, self.generation == token else { return }
                     self.connected = false; self.connecting = false
                     self.snapshot = .empty; self.history = []
+                    self.screenFrame = nil
                     self.status = "Disconnected · check network and pairing key"
                     if self.reconnectEnabled { self.scheduleReconnect(token) }
                 }
@@ -139,6 +149,7 @@ final class ScopeClient: ObservableObject {
     }
     func disconnect() {
         pendingPrompt = nil
+        screenFrame = nil; screenError = ""
         generation = UUID(); attemptedAutoConnect = true; reconnectEnabled = false
         queue.async { [weak self] in self?.stream?.close(); self?.stream = nil }
         connected = false; connecting = false; status = "Disconnected"
