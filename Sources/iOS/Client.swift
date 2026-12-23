@@ -3,22 +3,36 @@ import Network
 import Security
 
 final class ScopeClient: ObservableObject {
-    @Published var snapshot: Snapshot = .demo
-    @Published var demo = true
+    @Published var snapshot = Snapshot.empty
     @Published var connected = false
-    @Published var status = "Preview mode"
+    @Published var connecting = false
+    @Published var status = "Not connected"
     @Published var hosts: [NWBrowser.Result] = []
-    @Published var history: [Double] = Snapshot.demoHistory
+    @Published var history: [Double] = []
     @Published var notice = ""
     private let queue = DispatchQueue(label: "MacScope.client")
     private var browser: NWBrowser?
     private var stream: SecureStream?
     private var generation = UUID()
+    private var attemptedAutoConnect = false
+    private var reconnectEnabled = false
+    private var retryCount = 0
+
     func browse() {
         guard browser == nil else { return }
         let b = NWBrowser(for: .bonjour(type: "_macscope._tcp", domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            DispatchQueue.main.async { self?.hosts = Array(results).sorted { Self.name($0) < Self.name($1) } }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.hosts = Array(results).sorted { Self.name($0) < Self.name($1) }
+                if !self.attemptedAutoConnect, !self.connected, !self.connecting,
+                   let name = UserDefaults.standard.string(forKey: "MacScope.lastHost"),
+                   let host = self.hosts.first(where: { Self.name($0) == name }),
+                   !self.savedKey().isEmpty {
+                    self.attemptedAutoConnect = true
+                    self.connect(host, key: self.savedKey(), automatic: true)
+                }
+            }
         }
         b.stateUpdateHandler = { [weak self] state in
             if case .failed(let error) = state { DispatchQueue.main.async { self?.status = error.localizedDescription } }
@@ -29,11 +43,14 @@ final class ScopeClient: ObservableObject {
         if case let .service(name, _, _, _) = result.endpoint { return name }
         return String(describing: result.endpoint)
     }
-    func connect(_ host: NWBrowser.Result, key: String) {
+    func connect(_ host: NWBrowser.Result, key: String, automatic: Bool = false) {
         guard let secret = unhex(key) else { status = "Enter the 64-character pairing key."; return }
-        saveKey(key)
+        if !automatic { reconnectEnabled = false; retryCount = 0 }
+        else { reconnectEnabled = true }
         let token = UUID(); generation = token
+        connecting = true; connected = false; history = []; snapshot = .empty
         status = "Connecting…"
+        let hostName = Self.name(host)
         queue.async { [weak self] in
             guard let self else { return }
             self.stream?.close()
@@ -43,10 +60,16 @@ final class ScopeClient: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
                     if let snap = message.snapshot {
-                        if self.demo { self.history = [] }
-                        self.snapshot = snap; self.demo = false; self.connected = true; self.status = "Encrypted link"
+                        if !self.connected {
+                            self.reconnectEnabled = true
+                            self.retryCount = 0
+                            self.saveKey(key)
+                            UserDefaults.standard.set(hostName, forKey: "MacScope.lastHost")
+                        }
+                        self.snapshot = snap; self.connected = true; self.connecting = false
+                        self.status = "Encrypted link"
                         self.history.append(snap.cpu)
-                        if self.history.count > 60 { self.history.removeFirst() }
+                        if self.history.count > 90 { self.history.removeFirst() }
                     }
                     if let text = message.text { self.show(text) }
                 }
@@ -54,29 +77,42 @@ final class ScopeClient: ObservableObject {
             s.onClose = { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
-                    self.connected = false; self.status = "Disconnected · check key and network"
+                    self.connected = false; self.connecting = false
+                    self.snapshot = .empty; self.history = []
+                    self.status = "Disconnected · check network and pairing key"
+                    if self.reconnectEnabled { self.scheduleReconnect(token) }
                 }
             }
             s.start()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak s] in
+                guard let self, self.generation == token, self.connecting else { return }
+                self.queue.async { s?.close() }
+            }
+        }
+    }
+    private func scheduleReconnect(_ token: UUID) {
+        guard retryCount < 3 else { reconnectEnabled = false; return }
+        status = "Disconnected · retrying"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.generation == token, self.reconnectEnabled, !self.connected, !self.connecting else { return }
+            let name = UserDefaults.standard.string(forKey: "MacScope.lastHost")
+            guard let host = self.hosts.first(where: { Self.name($0) == name }) else {
+                self.scheduleReconnect(token); return
+            }
+            self.retryCount += 1
+            self.connect(host, key: self.savedKey(), automatic: true)
         }
     }
     func send(_ command: Command) {
-        if demo {
-            if command.kind == "forceQuit" || command.kind == "quit" {
-                snapshot.processes.removeAll { $0.pid == command.pid }
-            } else if command.kind == "decision" {
-                snapshot.approvals.removeAll { $0.id == command.requestID }
-            }
-            show("Preview action completed")
-            return
-        }
-        guard connected else { show("Reconnect to your Mac first"); return }
+        guard connected else { show("Connect to your Mac first"); return }
         queue.async { [weak self] in self?.stream?.send(Message("command", command: command)) }
     }
-    func preview() {
-        generation = UUID()
+    func disconnect() {
+        generation = UUID(); attemptedAutoConnect = true; reconnectEnabled = false
         queue.async { [weak self] in self?.stream?.close(); self?.stream = nil }
-        demo = true; connected = false; status = "Preview mode"; snapshot = .demo; history = Snapshot.demoHistory
+        connected = false; connecting = false; status = "Disconnected"
+        snapshot = .empty; history = []
+        UserDefaults.standard.removeObject(forKey: "MacScope.lastHost")
     }
     func show(_ message: String) {
         notice = message
@@ -100,27 +136,9 @@ final class ScopeClient: ObservableObject {
 }
 
 extension Snapshot {
-    static let demoHistory: [Double] = {
-        var values: [Double] = []
-        for i in 0..<60 {
-            let wave = 13.0 * sin(Double(i) * 0.51)
-            let ripple = 8.0 * cos(Double(i) * 1.31)
-            let value = 31.0 + wave + ripple + Double(i % 11)
-            values.append(max(6.0, min(82.0, value)))
-        }
-        return values
-    }()
-    static var demo: Snapshot {
-        Snapshot(host: "Studio Mac", cpu: 38, memoryUsed: 19_300_000_000, memoryTotal: 34_360_000_000,
-                 thermal: "Nominal", temperature: 52.4, uptime: 172800, cores: 12,
-                 processes: [
-                    AppProcess(pid: 101, name: "Visual Studio Code", bundle: "com.microsoft.VSCode", cpu: 21.8, memoryMB: 1240),
-                    AppProcess(pid: 102, name: "ChatGPT", bundle: "com.openai.chat", cpu: 12.4, memoryMB: 810),
-                    AppProcess(pid: 103, name: "Safari", bundle: "com.apple.Safari", cpu: 7.2, memoryMB: 960),
-                    AppProcess(pid: 104, name: "Claude", bundle: "com.anthropic.claudefordesktop", cpu: 3.1, memoryMB: 440)
-                 ],
-                 approvals: [Approval(id: "00000000-0000-0000-0000-000000000001", provider: "Claude Code", title: "Run terminal command", detail: "swift test", created: Date())],
-                 usage: [Usage(provider: "Codex", window: "5 hour", percent: 36, resets: nil, updated: Date()),
-                         Usage(provider: "Claude", window: "Weekly", percent: 58, resets: nil, updated: Date())], timestamp: Date())
+    static var empty: Snapshot {
+        Snapshot(host: "No Mac connected", cpu: 0, memoryUsed: 0, memoryTotal: 0,
+                 thermal: "Unavailable", temperature: nil, uptime: 0, cores: 0,
+                 processes: [], approvals: [], usage: [], timestamp: .distantPast)
     }
 }

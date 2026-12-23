@@ -26,6 +26,50 @@ struct Usage: Codable, Identifiable, Hashable {
     var resets: Date?
     var updated: Date
 }
+struct ProcessSample: Codable, Identifiable {
+    var id: Int32 { pid }
+    var pid: Int32
+    var name: String
+    var cpu: Double
+    var memoryMB: Double
+}
+struct CoreTier: Codable, Identifiable {
+    var id: String { label }
+    var label: String
+    var frequencyMHz: Double?
+    var activePercent: Double?
+}
+struct Hardware: Codable {
+    var coreLoads: [Double] = []
+    var tiers: [CoreTier] = []
+    var chip: String?
+    var os: String?
+    var ramUsed: UInt64?
+    var ramTotal: UInt64?
+    var memoryPressure: String?
+    var pressurePercent: Double?
+    var swapUsed: UInt64?
+    var swapTotal: UInt64?
+    var diskUsed: UInt64?
+    var diskTotal: UInt64?
+    var diskRead: Double?
+    var diskWrite: Double?
+    var networkIn: Double?
+    var networkOut: Double?
+    var gpuPercent: Double?
+    var gpuFrequency: Double?
+    var gpuTemperature: Double?
+    var cpuPower: Double?
+    var gpuPower: Double?
+    var neuralPower: Double?
+    var systemPower: Double?
+    var fanRPM: [Double] = []
+    var batteryPercent: Double?
+    var batteryCharging: Bool?
+    var batteryPlugged: Bool?
+    var batteryCycles: Int?
+    var sensorStatus: String?
+}
 struct Snapshot: Codable {
     var host: String
     var cpu: Double
@@ -39,6 +83,8 @@ struct Snapshot: Codable {
     var approvals: [Approval]
     var usage: [Usage]
     var timestamp: Date
+    var hardware: Hardware? = nil
+    var allProcesses: [ProcessSample]? = nil
 }
 struct Command: Codable {
     var kind: String

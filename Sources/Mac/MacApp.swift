@@ -20,7 +20,9 @@ import AppKit
                     LabeledContent("CPU", value: String(format: "%.1f%%", s.cpu))
                     LabeledContent("Thermal state", value: s.thermal)
                 }
-                LabeledContent("Temperature sensor", value: bridge.sensorEnabled ? "macmon detected" : "System thermal state")
+                LabeledContent("Temperature sensor", value: bridge.sensorStatus)
+                Toggle("Read Codex account usage", isOn: $bridge.codexUsageEnabled)
+                LabeledContent("Codex", value: bridge.codexUsageEnabled ? bridge.codexStatus : "Disabled")
                 Text("Pair your iPhone").font(.headline)
                 Text("Copy this key into MacScope on your iPhone. Keep it private.")
                     .font(.callout).foregroundStyle(.secondary)

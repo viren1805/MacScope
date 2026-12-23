@@ -1,25 +1,33 @@
 # MacScope
 
-A native iPhone dashboard and macOS host for local system monitoring.
+A native landscape iPhone dashboard and macOS host for live local system monitoring.
 
-## Run
+## Run on your iPhone
 
-1. Open `MacScope.xcodeproj` in Xcode.
-2. Run the **MacScopeHost** scheme on your Mac.
-3. Run **MacScope** on an iPhone 15 with your signing team selected. Both devices must share a local network.
-4. In the host, copy the pairing key. On iPhone, open Link, paste the key, and select the Mac. Allow local network access.
+1. Install the optional Apple Silicon sensor tool with `brew install macmon`. It enables temperature, GPU, power, fan, network and disk I/O readings when your Mac exposes them.
+2. Open `MacScope.xcodeproj` in Xcode. Run the **MacScopeHost** scheme on **My Mac**.
+3. Connect your iPhone, select the **MacScope** scheme and your iPhone, choose your signing team under Signing & Capabilities, and press **⌘ R**. Enable Developer Mode if prompted.
+4. Keep both devices on the same local network. Copy the pairing key in MacScopeHost, open **Link** on the iPhone, paste the key, and select your Mac. Allow local network access.
+5. Rotate the phone to landscape. MacScope starts with a connection screen and displays live readings after pairing.
 
-The phone starts in clearly labeled demo mode. Pairing uses a 256-bit shared key stored in Keychain, per-connection keys, authenticated encryption, and sequence counters. Rotate the key on the host to revoke existing connections. Keep the key private. This prototype is intended for a trusted local network.
+The pairing key is stored in Keychain. The local connection uses authenticated encryption and per-connection keys. Keep the key private. Rotate it on the host to revoke paired connections.
 
-## Features
+## Live monitoring
 
-CPU load and history, memory estimates, system thermal state, running applications with quit and force quit, permission review, and AI usage cards. Force quit can discard unsaved work. The app list covers regular GUI applications. Per-app CPU is the macOS ps estimate.
+- Monitor shows CPU load and history, memory use and pressure, CPU temperature, system thermal state, GPU activity, storage, network rates, power, and battery when available.
+- Hardware shows per-core CPU loads, processor tiers and frequencies, swap, uptime, chip and OS information, power, disk I/O, and sensor status.
+- Apps lists running applications and read-only system processes. Filter and sort by CPU or memory. Quit and force quit are available for regular applications. Force quit can discard unsaved work.
+- Inbox reviews permission requests from configured integrations.
 
-For Celsius readings, optionally install [macmon](https://github.com/vladkens/macmon) in the standard Homebrew location. It uses private system interfaces and may not work on every Mac. Without it, the host displays Apple's thermal state. No administrator privileges are requested.
+Native macOS APIs provide CPU, memory estimates, swap, disk capacity, system thermal state, and process information. The optional [macmon](https://github.com/vladkens/macmon) reader supplies hardware sensors and additional counters. It uses private macOS interfaces and may lack readings on some hardware or OS versions. Missing values appear as dashes or unavailable. Fans and GPU temperature are often unavailable. No sensor values are simulated.
+
+## Codex usage
+
+MacScopeHost can query the installed Codex CLI through its app-server for live account rate-limit windows. The host looks for Codex in standard Homebrew locations or inside the ChatGPT macOS app. It refreshes every five minutes and sends only percentages and reset times to the phone. Use the host’s **Read Codex account usage** switch to disable this. A signed-in Codex account and network access are required. These readings describe Codex limits and may differ from other ChatGPT limits.
 
 ## Claude Code integration
 
-Add the following to your Claude Code settings, replacing the paths with absolute paths to this checkout. Merge with existing hooks and status line settings as needed.
+Merge this into your Claude Code settings with absolute paths to this checkout.
 
 ```json
 {
@@ -33,16 +41,18 @@ Add the following to your Claude Code settings, replacing the paths with absolut
 }
 ```
 
-Requests wait up to 80 seconds for a decision. On timeout the hook returns no decision so Claude can use its normal permission flow. Usage appears when Claude supplies rate-limit data. Some Claude integrations and versions do not expose these hooks or fields.
+Requests wait up to 80 seconds for a decision. On timeout the hook returns no decision so Claude can use its normal permission flow. Usage appears when Claude supplies rate-limit data. Some Claude versions and integrations do not expose these fields.
 
 ## Scope
 
-The host cannot intercept arbitrary ChatGPT, Claude Desktop or VS Code permission dialogs. Codex app-server can support approvals for sessions owned by an integrating client. A Codex adapter and VS Code extension are future integrations. ChatGPT subscription usage is not available through the OpenAI API; use ChatGPT Settings → Usage. No credentials are scraped.
+MacScope cannot intercept arbitrary ChatGPT, Claude Desktop, or VS Code permission dialogs. Codex app-server can support approvals for sessions owned by an integrating client. A Codex adapter and VS Code extension are future integrations. Other ChatGPT subscription usage is available in ChatGPT Settings → Usage. No credentials are scraped. Background push notifications are not implemented.
 
-## Build
+## Build and verify
 
-`xcodebuild -project MacScope.xcodeproj -scheme MacScopeHost -configuration Debug CODE_SIGNING_ALLOWED=NO build`
+```sh
+xcodebuild -project MacScope.xcodeproj -scheme MacScopeHost -configuration Debug CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project MacScope.xcodeproj -scheme MacScope -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+Scripts/test_telemetry.sh
+```
 
-`xcodebuild -project MacScope.xcodeproj -scheme MacScope -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build`
-
-The project can be regenerated with `python3 Scripts/generate_project.py` after adding Swift files.
+The telemetry smoke test requires a Mac with macmon installed and sensor access. It verifies the native CPU and memory sampler and the live sensor reader. The project can be regenerated with `python3 Scripts/generate_project.py` after adding Swift files.

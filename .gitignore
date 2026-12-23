@@ -5,3 +5,5 @@ xcuserdata/
 
 __pycache__/
 *.pyc
+
+MacScope.xcodeproj/project.xcworkspace/

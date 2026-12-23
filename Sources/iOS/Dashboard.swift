@@ -20,50 +20,34 @@ struct Dashboard: View {
     @State private var approval: Approval?
     @State private var key = ""
     @State private var search = ""
-    private let tabs = [("Monitor", "waveform.path"), ("Apps", "square.stack.3d.up"), ("Inbox", "bell.badge"), ("Link", "link")]
+    @State private var showAllProcesses = false
+    @State private var sortByMemory = false
+    private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
+                        ("Inbox", "bell.badge"), ("Link", "link")]
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
             GridBackground().ignoresSafeArea()
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Image(systemName: "waveform.path.ecg").font(.system(size: 23, weight: .bold))
-                        .foregroundStyle(cyan).frame(width: 42, height: 42).background(line.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("MacScope").font(.system(size: 23, weight: .bold, design: .rounded))
-                        Text("SYSTEM TERMINAL / 01").font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1).foregroundStyle(muted)
+            HStack(spacing: 0) {
+                rail
+                Rectangle().fill(line).frame(width: 1)
+                VStack(spacing: 0) {
+                    header
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            switch tab {
+                            case 0: if client.connected { monitor } else { disconnected }
+                            case 1: if client.connected { hardware } else { disconnected }
+                            case 2: if client.connected { apps } else { disconnected }
+                            case 3: if client.connected { inbox } else { disconnected }
+                            default: link
+                            }
+                        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Spacer()
-                    Text(client.demo ? "DEMO" : client.connected ? "LIVE" : "OFFLINE")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced)).tracking(1)
-                        .foregroundStyle(client.demo ? amber : client.connected ? lime : muted)
-                        .padding(8).background((client.demo ? amber : lime).opacity(0.10), in: Capsule())
-                }.padding(.horizontal, 20).padding(.vertical, 12)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch tab {
-                        case 0: monitor
-                        case 1: apps
-                        case 2: inbox
-                        default: link
-                        }
-                    }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 20)
                 }
-                HStack(spacing: 0) {
-                    ForEach(tabs.indices, id: \.self) { i in
-                        Button { withAnimation(.easeInOut(duration: 0.2)) { tab = i } } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: tabs[i].1).font(.system(size: 19, weight: .semibold))
-                                Text(tabs[i].0).font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            }.foregroundStyle(tab == i ? cyan : muted)
-                            .frame(maxWidth: .infinity).padding(.vertical, 11)
-                            .background(tab == i ? cyan.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                    }
-                }.padding(.horizontal, 14).padding(.top, 5).background(panel)
             }
             if !client.notice.isEmpty {
-                VStack { Spacer(); Text(client.notice).font(.caption.monospaced()).padding(12).background(line, in: Capsule()).padding(.bottom, 74) }
+                VStack { Spacer(); Text(client.notice).font(.caption.monospaced()).padding(10).background(line, in: Capsule()) }.padding(8)
             }
         }
         .alert("Manage app", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
@@ -72,122 +56,288 @@ struct Dashboard: View {
                 Button("Force quit", role: .destructive) { client.send(Command("forceQuit", pid: app.pid, bundle: app.bundle)); selected = nil }
             }
             Button("Cancel", role: .cancel) { selected = nil }
-        } message: { Text("Choose how to close \(selected?.name ?? "this app"). Force quit may discard unsaved work.") }
+        } message: { Text("Close \(selected?.name ?? "this app")? Force quit may discard unsaved work.") }
         .sheet(item: $approval) { a in
             NavigationStack {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        label("PERMISSION REQUEST", icon: "shield.lefthalf.filled", color: amber)
+                    VStack(alignment: .leading, spacing: 14) {
+                        tag("PERMISSION REQUEST", "shield.lefthalf.filled", amber)
                         Text(a.provider).font(.title.bold())
                         Text(a.title).font(.headline)
                         Text(a.detail).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(14).background(panel, in: RoundedRectangle(cornerRadius: 12))
-                        Button("Allow once") { decide(a, true) }.buttonStyle(.borderedProminent).tint(cyan)
-                        Button("Deny", role: .destructive) { decide(a, false) }.buttonStyle(.bordered)
+                        HStack {
+                            Button("Allow once") { decide(a, true) }.buttonStyle(.borderedProminent).tint(cyan)
+                            Button("Deny", role: .destructive) { decide(a, false) }.buttonStyle(.bordered)
+                        }
                     }.padding(20)
                 }.background(ink).navigationTitle("Review request").navigationBarTitleDisplayMode(.inline)
-            }.presentationDetents([.medium, .large])
+            }
         }
         .onChange(of: client.snapshot.approvals.map(\.id)) { old, new in
-            guard !client.demo, approval == nil, let id = new.first(where: { !old.contains($0) }) else { return }
+            guard client.connected, approval == nil, let id = new.first(where: { !old.contains($0) }) else { return }
             approval = client.snapshot.approvals.first { $0.id == id }
+        }
+        .onChange(of: client.connected) { _, connected in
+            if connected { tab = 0 }
         }
         .onAppear { key = client.savedKey(); client.browse() }
     }
-    private func label(_ title: String, icon: String, color: Color = cyan) -> some View {
-        Label(title, systemImage: icon).font(.system(size: 10, weight: .bold, design: .monospaced)).tracking(1.3).foregroundStyle(color)
+    private var rail: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "waveform.path.ecg").font(.system(size: 23, weight: .bold))
+                .foregroundStyle(cyan).frame(height: 36)
+            ForEach(tabs.indices, id: \.self) { i in
+                Button { withAnimation(.easeInOut(duration: 0.15)) { tab = i } } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tabs[i].1).font(.system(size: 17, weight: .semibold))
+                        Text(tabs[i].0).font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    }.foregroundStyle(tab == i ? cyan : muted)
+                        .frame(width: 57, height: 43)
+                        .background(tab == i ? cyan.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 5).padding(.top, 3).frame(width: 68).background(panel)
     }
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-            .background(panel, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(line, lineWidth: 1))
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text("MacScope").font(.system(size: 19, weight: .bold, design: .rounded))
+            Rectangle().fill(line).frame(width: 1, height: 20)
+            Text(client.connected ? client.snapshot.host : "Local connection")
+                .font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(muted).lineLimit(1)
+            Spacer(minLength: 4)
+            HStack(spacing: 5) {
+                Circle().fill(client.connected ? lime : amber).frame(width: 7, height: 7)
+                Text(client.connected ? "LIVE" : client.connecting ? "CONNECTING" : "OFFLINE")
+            }.font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(client.connected ? lime : amber)
+        }.padding(.horizontal, 15).frame(height: 42).background(panel.opacity(0.85))
+    }
+    private func tag(_ title: String, _ icon: String, _ color: Color = cyan) -> some View {
+        Label(title, systemImage: icon).font(.system(size: 10, weight: .bold, design: .monospaced))
+            .tracking(0.7).foregroundStyle(color)
+    }
+    private func box<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8, content: content)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(12).background(panel, in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).stroke(line, lineWidth: 1))
+    }
+    private func value(_ text: String, color: Color = .white) -> some View {
+        Text(text).font(.system(size: 25, weight: .bold, design: .monospaced))
+            .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.55)
+    }
+    private func detail(_ text: String) -> some View {
+        Text(text).font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(muted).lineLimit(2).minimumScaleFactor(0.75)
+    }
+    private func bar(_ percent: Double, _ color: Color) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(line)
+                Capsule().fill(color).frame(width: geo.size.width * min(1, max(0, percent / 100)))
+            }
+        }.frame(height: 5)
+    }
+    private func percent(_ x: Double?) -> String { x.map { String(format: "%.0f%%", $0) } ?? "—" }
+    private func number(_ x: Double?, _ unit: String) -> String { x.map { String(format: "%.1f %@", $0, unit) } ?? "—" }
+    private func size(_ n: UInt64?) -> String { n.map { String(format: "%.1f GB", Double($0) / 1_000_000_000) } ?? "—" }
+    private func rate(_ n: Double?) -> String {
+        guard let n else { return "—" }
+        return n >= 1_000_000 ? String(format: "%.1f MB/s", n / 1_000_000) : String(format: "%.1f KB/s", n / 1_000)
+    }
+    private func grid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9, alignment: .top), count: 3), spacing: 9, content: content)
     }
     private var monitor: some View {
         let s = client.snapshot
+        let h = s.hardware ?? Hardware()
         let mem = s.memoryTotal > 0 ? Double(s.memoryUsed) / Double(s.memoryTotal) * 100 : 0
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(s.host).font(.system(size: 28, weight: .bold, design: .rounded))
-                    Text("HOST TELEMETRY").font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(1.5).foregroundStyle(muted)
+        return VStack(alignment: .leading, spacing: 10) {
+            grid {
+                box {
+                    tag("CPU", "cpu")
+                    value(h.coreLoads.isEmpty ? "—" : percent(s.cpu), color: cyan)
+                    Sparkline(values: client.history, color: cyan).frame(height: 25)
+                    detail("\(s.cores) logical cores")
                 }
-                Spacer()
-                Image(systemName: "desktopcomputer").font(.system(size: 24)).foregroundStyle(cyan)
+                box {
+                    tag("MEMORY", "memorychip", lime)
+                    value(percent(mem), color: lime)
+                    bar(mem, lime)
+                    detail("\(size(s.memoryUsed)) / \(size(s.memoryTotal))")
+                    detail("Pressure · \(h.memoryPressure ?? "Unavailable")")
+                }
+                box {
+                    tag("TEMPERATURE", "thermometer.medium", amber)
+                    value(s.temperature.map { String(format: "%.1f°C", $0) } ?? "—", color: amber)
+                    detail("CPU sensor")
+                    detail("Thermal · \(s.thermal)")
+                }
+                box {
+                    tag("GPU", "square.stack.3d.up", cyan)
+                    value(percent(h.gpuPercent), color: cyan)
+                    bar(h.gpuPercent ?? 0, cyan)
+                    detail("Active · \(number(h.gpuFrequency, "MHz"))")
+                    detail("Temp · \(number(h.gpuTemperature, "°C"))")
+                }
+                box {
+                    tag("STORAGE", "internaldrive", lime)
+                    value(size(h.diskUsed))
+                    detail("of \(size(h.diskTotal))")
+                    detail("R \(rate(h.diskRead))")
+                    detail("W \(rate(h.diskWrite))")
+                }
+                box {
+                    tag("NETWORK", "network", cyan)
+                    detail("RECEIVE")
+                    value(rate(h.networkIn), color: cyan)
+                    detail("SEND · \(rate(h.networkOut))")
+                }
+                box {
+                    tag("POWER", "bolt.fill", amber)
+                    value(number(h.systemPower, "W"), color: amber)
+                    detail("CPU \(number(h.cpuPower, "W"))")
+                    detail("GPU \(number(h.gpuPower, "W"))")
+                }
+                box {
+                    tag("BATTERY", "battery.100percent", lime)
+                    value(percent(h.batteryPercent), color: lime)
+                    if let p = h.batteryPercent { bar(p, lime) }
+                    detail(h.batteryCharging == true ? "Charging" : h.batteryPlugged == true ? "On power" : h.batteryPercent == nil ? "Unavailable" : "On battery")
+                }
+                box {
+                    tag("SENSORS", "dot.radiowaves.left.and.right", amber)
+                    detail(h.sensorStatus ?? "Sensor unavailable")
+                    detail(h.fanRPM.isEmpty ? "Fan · unavailable" : "Fan · " + h.fanRPM.map { String(format: "%.0f RPM", $0) }.joined(separator: ", "))
+                    detail("Swap · \(size(h.swapUsed))")
+                }
             }
-            card {
-                HStack { label("CPU LOAD", icon: "cpu"); Spacer(); Text("●  STREAM").font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(lime) }
-                HStack(alignment: .center, spacing: 18) {
-                    ZStack {
-                        Circle().stroke(line, lineWidth: 9)
-                        Circle().trim(from: 0, to: max(0.001, s.cpu / 100))
-                            .stroke(cyan, style: StrokeStyle(lineWidth: 9, lineCap: .round)).rotationEffect(.degrees(-90))
-                            .shadow(color: cyan.opacity(0.4), radius: 5)
-                        VStack(spacing: 0) {
-                            Text("\(Int(s.cpu))").font(.system(size: 33, weight: .bold, design: .monospaced)).foregroundStyle(.white)
-                            Text("PERCENT").font(.system(size: 8, weight: .bold, design: .monospaced)).foregroundStyle(muted)
-                        }
-                    }.frame(width: 112, height: 112)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("RECENT LOAD").font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(muted)
-                        Sparkline(values: client.history, color: cyan).frame(height: 62)
-                        Text("\(s.cores) logical cores").font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            HStack(spacing: 10) {
-                card {
-                    label("MEMORY", icon: "memorychip", color: lime)
-                    Text("\(Int(mem))%").font(.system(size: 26, weight: .bold, design: .monospaced))
-                    ProgressView(value: min(100, mem), total: 100).tint(lime)
-                    Text(String(format: "%.1f / %.0f GB", Double(s.memoryUsed)/1e9, Double(s.memoryTotal)/1e9))
-                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
-                }
-                card {
-                    label("THERMAL", icon: "thermometer.medium", color: amber)
-                    Text(s.temperature.map { String(format: "%.1f°", $0) } ?? s.thermal)
-                        .font(.system(size: 24, weight: .bold, design: .monospaced)).minimumScaleFactor(0.6)
-                    Text(s.temperature == nil ? "OS thermal state" : "CPU · Celsius")
-                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
-                }
-            }
-            card {
-                HStack { label("AI USAGE", icon: "sparkles"); Spacer(); Text("WINDOWS").font(.system(size: 9, design: .monospaced)).foregroundStyle(muted) }
-                if s.usage.isEmpty { Text("No usage source connected.").font(.caption).foregroundStyle(muted) }
+            box {
+                tag("AI USAGE", "sparkles")
+                if s.usage.isEmpty { detail("No usage source available. Check MacScopeHost and Claude Code setup.") }
                 ForEach(s.usage) { u in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack { Text("\(u.provider) · \(u.window)"); Spacer(); Text("\(Int(u.percent))%") }
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        ProgressView(value: min(100, max(0, u.percent)), total: 100).tint(cyan)
+                    HStack { detail("\(u.provider) · \(u.window)"); Spacer(); detail(percent(u.percent)) }
+                    bar(u.percent, cyan)
+                }
+            }
+        }
+    }
+    private var hardware: some View {
+        let s = client.snapshot
+        let h = s.hardware ?? Hardware()
+        return VStack(alignment: .leading, spacing: 10) {
+            tag("HARDWARE DETAILS", "cpu")
+            box {
+                tag("LOGICAL CPU CORES", "cpu")
+                if h.coreLoads.isEmpty { detail("Collecting core samples") }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 8), spacing: 5) {
+                    ForEach(Array(h.coreLoads.enumerated()), id: \.offset) { i, load in
+                        VStack(spacing: 3) {
+                            detail("C\(i + 1)")
+                            RoundedRectangle(cornerRadius: 3).fill(line)
+                                .overlay(alignment: .bottom) {
+                                    RoundedRectangle(cornerRadius: 3).fill(cyan)
+                                        .frame(height: max(2, 24 * min(1, max(0, load / 100))))
+                                }.frame(height: 24)
+                            Text(percent(load)).font(.system(size: 9, design: .monospaced)).foregroundStyle(cyan)
+                        }
                     }
                 }
             }
-            Button { tab = 2 } label: {
-                HStack {
-                    label("PERMISSION INBOX", icon: "shield.checkered", color: amber)
-                    Spacer()
-                    Text("\(s.approvals.count) pending").font(.system(size: 11, design: .monospaced)).foregroundStyle(muted)
-                    Image(systemName: "chevron.right").foregroundStyle(muted)
-                }.padding(15).background(panel, in: RoundedRectangle(cornerRadius: 15))
+            grid {
+                box {
+                    tag("PROCESSOR", "cpu")
+                    detail(h.chip ?? "Unknown chip")
+                    ForEach(h.tiers) { t in
+                        detail("\(t.label) · \(number(t.frequencyMHz, "MHz"))")
+                        if let p = t.activePercent { bar(p, cyan) }
+                    }
+                }
+                box {
+                    tag("MEMORY", "memorychip", lime)
+                    detail("Used · \(size(s.memoryUsed))")
+                    detail("Total · \(size(s.memoryTotal))")
+                    detail("Swap · \(size(h.swapUsed)) / \(size(h.swapTotal))")
+                    detail("Pressure · \(h.memoryPressure ?? "—")")
+                }
+                box {
+                    tag("SYSTEM", "desktopcomputer")
+                    detail(h.os ?? "—")
+                    detail("Uptime · \(Int(s.uptime / 3600)) h")
+                    detail("Thermal · \(s.thermal)")
+                    detail("Battery cycles · \(h.batteryCycles.map(String.init) ?? "—")")
+                }
+                box {
+                    tag("POWER", "bolt.fill", amber)
+                    detail("System · \(number(h.systemPower, "W"))")
+                    detail("CPU · \(number(h.cpuPower, "W"))")
+                    detail("GPU · \(number(h.gpuPower, "W"))")
+                    detail("Neural · \(number(h.neuralPower, "W"))")
+                }
+                box {
+                    tag("DISK I/O", "internaldrive", lime)
+                    detail("Read · \(rate(h.diskRead))")
+                    detail("Write · \(rate(h.diskWrite))")
+                    detail("Used · \(size(h.diskUsed))")
+                    detail("Total · \(size(h.diskTotal))")
+                }
+                box {
+                    tag("NETWORK", "network")
+                    detail("Receive · \(rate(h.networkIn))")
+                    detail("Send · \(rate(h.networkOut))")
+                    detail(h.sensorStatus ?? "Sensor unavailable")
+                }
             }
         }
     }
     private var apps: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            label("RUNNING APPLICATIONS", icon: "square.stack.3d.up")
-            Text("Process explorer").font(.title.bold())
-            TextField("Filter applications", text: $search).padding(12).background(panel, in: RoundedRectangle(cornerRadius: 12))
-            ForEach(client.snapshot.processes.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { app in
-                Button { selected = app } label: {
-                    card {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(app.name).font(.headline).foregroundStyle(.white)
-                                Text("PID \(app.pid) · \(Int(app.memoryMB)) MB").font(.system(size: 11, design: .monospaced)).foregroundStyle(muted)
+        VStack(alignment: .leading, spacing: 10) {
+            tag("PROCESS EXPLORER", "square.stack.3d.up")
+            HStack {
+                Picker("Process view", selection: $showAllProcesses) {
+                    Text("Applications").tag(false)
+                    Text("All processes").tag(true)
+                }.pickerStyle(.segmented)
+                Button { sortByMemory.toggle() } label: {
+                    Image(systemName: sortByMemory ? "memorychip" : "cpu")
+                }.buttonStyle(.bordered).tint(cyan)
+            }
+            TextField("Filter by name", text: $search).padding(9).background(panel, in: RoundedRectangle(cornerRadius: 8))
+            if showAllProcesses {
+                let samples = (client.snapshot.allProcesses ?? [])
+                    .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+                    .sorted { sortByMemory ? $0.memoryMB > $1.memoryMB : $0.cpu > $1.cpu }
+                detail("Read-only system processes · \(samples.count)")
+                LazyVStack(spacing: 6) {
+                    ForEach(samples) { p in
+                        box {
+                            HStack {
+                                Text(p.name).font(.headline).lineLimit(1)
+                                Spacer()
+                                detail(String(format: "%.1f%% CPU", p.cpu))
                             }
-                            Spacer()
-                            Text(String(format: "%.1f%%", app.cpu)).font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundStyle(cyan)
-                            Image(systemName: "ellipsis").foregroundStyle(muted)
+                            detail("PID \(p.pid) · \(Int(p.memoryMB)) MB")
+                        }
+                    }
+                }
+            } else {
+                let apps = client.snapshot.processes
+                    .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+                    .sorted { sortByMemory ? $0.memoryMB > $1.memoryMB : $0.cpu > $1.cpu }
+                LazyVStack(spacing: 6) {
+                    ForEach(apps) { app in
+                        Button { selected = app } label: {
+                            box {
+                                HStack {
+                                    Text(app.name).font(.headline).foregroundStyle(.white)
+                                    Spacer()
+                                    Text(String(format: "%.1f%% CPU", app.cpu)).font(.caption.monospaced()).foregroundStyle(cyan)
+                                    Image(systemName: "ellipsis").foregroundStyle(muted)
+                                }
+                                detail("PID \(app.pid) · \(Int(app.memoryMB)) MB")
+                            }
                         }
                     }
                 }
@@ -195,16 +345,15 @@ struct Dashboard: View {
         }
     }
     private var inbox: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            label("APPROVAL QUEUE", icon: "shield.checkered", color: amber)
-            Text("Permission inbox").font(.title.bold())
-            if client.snapshot.approvals.isEmpty { card { Text("All clear").font(.headline); Text("Connected tools can send requests here.").font(.caption).foregroundStyle(muted) } }
+        VStack(alignment: .leading, spacing: 10) {
+            tag("PERMISSION INBOX", "shield.checkered", amber)
+            if client.snapshot.approvals.isEmpty { box { Text("No pending requests").font(.headline); detail("Connected integrations can send requests here.") } }
             ForEach(client.snapshot.approvals) { a in
                 Button { approval = a } label: {
-                    card {
-                        label(a.provider.uppercased(), icon: "lock.shield", color: amber)
+                    box {
+                        tag(a.provider, "lock.shield", amber)
                         Text(a.title).font(.headline).foregroundStyle(.white)
-                        Text("Review request →").font(.caption.monospaced()).foregroundStyle(cyan)
+                        detail("Review request →")
                     }
                 }
             }
@@ -213,25 +362,35 @@ struct Dashboard: View {
     private func decide(_ a: Approval, _ allow: Bool) {
         client.send(Command("decision", requestID: a.id, allow: allow)); approval = nil
     }
+    private var disconnected: some View {
+        box {
+            tag("CONNECTION REQUIRED", "link", amber)
+            Text("Connect to your Mac").font(.title2.bold())
+            detail("Run MacScopeHost on your Mac, then pair over the same local network.")
+            Button("Open Link") { tab = 4 }.buttonStyle(.borderedProminent).tint(cyan)
+        }
+    }
     private var link: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            label("CONNECTION CONTROL", icon: "link")
-            Text("Pair a Mac").font(.title.bold())
-            card {
-                Text("1  Run MacScope Host on your Mac.").font(.callout)
-                Text("2  Copy its pairing key and paste it below.").font(.callout)
-                SecureField("64-character pairing key", text: $key).font(.system(size: 12, design: .monospaced))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().padding(10).background(ink, in: RoundedRectangle(cornerRadius: 8))
-                Text("3  Select your Mac on the same network.").font(.callout)
-                ForEach(client.hosts, id: \.self) { host in
-                    Button { client.connect(host, key: key) } label: {
-                        HStack { Image(systemName: "desktopcomputer"); Text(ScopeClient.name(host)); Spacer(); Image(systemName: "arrow.right") }.foregroundStyle(cyan)
+        VStack(alignment: .leading, spacing: 10) {
+            tag("CONNECTION CONTROL", "link")
+            box {
+                Text(client.connected ? "Connected to \(client.snapshot.host)" : "Pair a Mac").font(.title2.bold())
+                detail(client.status)
+                if client.connected {
+                    Button("Disconnect") { client.disconnect() }.buttonStyle(.bordered)
+                } else {
+                    detail("Copy the pairing key from MacScopeHost on your Mac.")
+                    SecureField("64-character pairing key", text: $key)
+                        .font(.system(size: 12, design: .monospaced)).textInputAutocapitalization(.never)
+                        .autocorrectionDisabled().padding(9).background(ink, in: RoundedRectangle(cornerRadius: 8))
+                    if client.hosts.isEmpty { detail("Searching for Macs on the local network…") }
+                    ForEach(client.hosts, id: \.self) { host in
+                        Button { client.connect(host, key: key) } label: {
+                            Label(ScopeClient.name(host), systemImage: "desktopcomputer").foregroundStyle(cyan)
+                        }.disabled(client.connecting)
                     }
                 }
-                if client.hosts.isEmpty { Text("Searching for Macs…").font(.caption.monospaced()).foregroundStyle(muted) }
-                Text(client.status).font(.caption.monospaced()).foregroundStyle(muted)
             }
-            Button("Return to demo") { client.preview() }.buttonStyle(.bordered)
         }
     }
 }

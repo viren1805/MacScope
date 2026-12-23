@@ -14,6 +14,24 @@ final class Bridge: ObservableObject {
     private var listener: NWListener?
     private var peers: [UUID: SecureStream] = [:]
     private let metrics = Metrics()
+    private let sensors = SensorReader()
+    private let codexReader = CodexUsageReader()
+    private var codexUsage: [Usage] = []
+    @Published var codexStatus = "Waiting for Codex"
+    @Published var codexUsageEnabled = UserDefaults.standard.object(forKey: "MacScope.codexUsage") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(codexUsageEnabled, forKey: "MacScope.codexUsage")
+            if codexUsageEnabled {
+                codexReader.reset(); codexStatus = "Waiting for Codex"
+            } else {
+                codexUsage = []; codexStatus = "Disabled"
+            }
+        }
+    }
+    private var sensorHardware: Hardware?
+    private var sensorTemperature: Double?
+    private var lastSensorReading = Date.distantPast
+    @Published var sensorStatus = "Waiting for sensors"
     private var timer: Timer?
     private var secret = Data()
     private let folder = FileManager.default.homeDirectoryForCurrentUser
@@ -34,6 +52,15 @@ final class Bridge: ObservableObject {
         secret = loadSecret()
         pairingKey = hex(secret)
         sensorEnabled = sensorPath != nil
+        sensors.onReading = { [weak self] data in
+            guard let self, let (hardware, temperature) = decodeSensor(data) else { return }
+            self.sensorHardware = hardware
+            self.sensorTemperature = temperature
+            self.lastSensorReading = Date()
+            self.sensorStatus = "macmon live"
+        }
+        sensors.onStatus = { [weak self] status in self?.sensorStatus = status }
+        sensors.ensureRunning()
         listen()
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
@@ -110,40 +137,42 @@ final class Bridge: ObservableObject {
     }
     private func tick() {
         var snap = metrics.sample()
-        snap.temperature = sensorTemperature
+        sensors.ensureRunning()
+        var base = snap.hardware ?? Hardware()
+        if Date().timeIntervalSince(lastSensorReading) < 10, var hardware = sensorHardware {
+            hardware.coreLoads = base.coreLoads
+            hardware.chip = base.chip; hardware.os = base.os
+            hardware.diskTotal = hardware.diskTotal ?? base.diskTotal
+            hardware.diskUsed = hardware.diskUsed ?? base.diskUsed
+            hardware.swapUsed = hardware.swapUsed ?? base.swapUsed
+            hardware.swapTotal = hardware.swapTotal ?? base.swapTotal
+            hardware.memoryPressure = hardware.memoryPressure ?? base.memoryPressure
+            base = hardware
+            snap.temperature = sensorTemperature
+            if let used = hardware.ramUsed, let total = hardware.ramTotal, total > 0, used <= total {
+                snap.memoryUsed = used; snap.memoryTotal = total
+            }
+        } else {
+            base.sensorStatus = sensorStatus == "macmon live" ? "Sensor data stale" : sensorStatus
+        }
+        snap.hardware = base
         snap.approvals = readFiles(Approval.self, from: requestFolder)
+        if codexUsageEnabled {
+            codexReader.refresh { [weak self] usage, status in
+                guard let self, self.codexUsageEnabled else { return }
+                self.codexUsage = usage; self.codexStatus = status
+            }
+        }
         snap.usage = readFiles(Usage.self, from: usageFolder).filter { Date().timeIntervalSince($0.updated) < 86400 }
+        if codexUsageEnabled {
+            snap.usage += codexUsage.filter { Date().timeIntervalSince($0.updated) < 600 }
+        }
         latest = snap
         queue.async { [weak self] in
             guard let self else { return }
             for peer in self.peers.values where peer.authenticated { peer.send(Message("snapshot", snapshot: snap)) }
         }
-        if let path = sensorPath { sampleSensor(path) }
     }
-    private var sensorBusy = false
-    private func sampleSensor(_ path: String) {
-        guard !sensorBusy else { return }
-        sensorBusy = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let p = Process(); let pipe = Pipe()
-            p.executableURL = URL(fileURLWithPath: path); p.arguments = ["pipe", "-s", "1", "-n", "1"]
-            p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
-            var temp: Double?
-            if (try? p.run()) != nil {
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                   let temps = obj["temp"] as? [String: Any] {
-                    temp = temps["cpu_temp_avg"] as? Double
-                }
-            }
-            DispatchQueue.main.async {
-                self?.sensorBusy = false
-                self?.sensorTemperature = temp
-            }
-        }
-    }
-    private var sensorTemperature: Double?
     private func readFiles<T: Decodable>(_ type: T.Type, from dir: URL) -> [T] {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }.compactMap {
