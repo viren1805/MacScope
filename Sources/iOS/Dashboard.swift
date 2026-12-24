@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private let ink = Color(red: 0.035, green: 0.055, blue: 0.075)
 private let panel = Color(red: 0.065, green: 0.09, blue: 0.115)
@@ -40,9 +41,21 @@ struct Dashboard: View {
     @State private var inspectSample: Int?
     @State private var composeTask = false
     @State private var taskPrompt = ""
+    @State private var taskProvider = "Codex"
+    @State private var projectPath = ""
+    @State private var gitText = ""
+    @State private var gitEntries: [ProjectEntry] = []
+    @State private var fileEntries: [ProjectEntry] = []
+    @State private var projectMessage = ""
+    @State private var downloaded: URL?
+    @State private var importing = false
+    @State private var uploadData: Data?
+    @State private var uploadName = ""
+    @State private var fileSearch = ""
     private let tabs = [("Monitor", "waveform.path"), ("Hardware", "cpu"), ("Apps", "square.stack.3d.up"),
                         ("AI", "sparkles"), ("Inbox", "bell.badge"), ("Link", "link"), ("Agents", "terminal"),
-                        ("Screen", "display"), ("Siri", "waveform.circle")]
+                        ("Screen", "display"), ("Siri", "waveform.circle"), ("Git", "arrow.triangle.branch"),
+                        ("Files", "folder")]
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
@@ -63,6 +76,8 @@ struct Dashboard: View {
                             case 6: if client.connected { agents } else { disconnected }
                             case 7: if client.connected { RemoteScreenView(client: client) } else { disconnected }
                             case 8: if client.connected { siriPanel } else { disconnected }
+                            case 9: if client.connected { gitPanel } else { disconnected }
+                            case 10: if client.connected { filesPanel } else { disconnected }
                             default: link
                             }
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -104,24 +119,70 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Project · \(client.snapshot.agentWorkspace?.project ?? "Unavailable")")
                         .font(.caption.monospaced()).foregroundStyle(muted)
+                    Picker("Provider", selection: $taskProvider) {
+                        if client.snapshot.agentWorkspace?.tasksEnabled == true { Text("Codex").tag("Codex") }
+                        if client.snapshot.agentWorkspace?.claudeTasksEnabled == true { Text("Claude").tag("Claude") }
+                    }.pickerStyle(.segmented)
                     TextEditor(text: $taskPrompt).font(.body).scrollContentBackground(.hidden)
                         .padding(8).background(panel, in: RoundedRectangle(cornerRadius: 10))
-                    Text("Codex can modify files in the selected project.")
+                    Text("The selected agent can modify files in the project.")
                         .font(.caption).foregroundStyle(amber)
                     HStack {
                         Button("Cancel") { composeTask = false }
                         Spacer()
                         Button("Start task") {
-                            var command = Command("startCodex"); command.prompt = taskPrompt
+                            var command = Command(taskProvider == "Claude" ? "startClaude" : "startCodex"); command.prompt = taskPrompt
                             client.send(command); composeTask = false; taskPrompt = ""
                         }.buttonStyle(ScopePrimaryButtonStyle())
                             .disabled(taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || taskPrompt.utf8.count > 16000)
                     }
-                }.padding(16).background(ink).navigationTitle("New Codex task").navigationBarTitleDisplayMode(.inline)
+                }.padding(16).background(ink).navigationTitle("New agent task").navigationBarTitleDisplayMode(.inline)
             }
             .preferredColorScheme(.dark)
             .presentationBackground(ink)
         }
+        .onChange(of: tab) { _, next in
+            guard client.connected else { return }
+            projectMessage = ""
+            if next == 9 { requestProject("projectGit") }
+            if next == 10 { requestProject("projectFiles", path: projectPath) }
+        }
+        .onReceive(client.$projectReply) { reply in
+            guard let reply else { return }
+            projectMessage = reply.text
+            if reply.kind == "projectGit" {
+                gitText = reply.text
+                if reply.path.isEmpty { gitEntries = reply.entries ?? [] }
+            } else if reply.kind == "projectFiles" {
+                projectPath = reply.path; fileEntries = reply.entries ?? []; downloaded = nil
+            } else if reply.kind == "projectRead", let data = reply.data {
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let url = dir.appendingPathComponent(URL(fileURLWithPath: reply.path).lastPathComponent)
+                if (try? data.write(to: url)) != nil { downloaded = url; projectMessage = "Ready to share or save." }
+            } else if reply.kind == "projectWrite" { requestProject("projectFiles", path: projectPath) }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+            guard case .success(let url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 500000,
+                  let data = try? Data(contentsOf: url), data.count <= 500000 else {
+                projectMessage = "Choose a file up to 500 KB."; return
+            }
+            uploadName = url.lastPathComponent; uploadData = data
+        }
+        .alert("Upload file?", isPresented: Binding(get: { uploadData != nil }, set: { if !$0 { uploadData = nil } })) {
+            Button("Upload") {
+                if let data = uploadData {
+                    var command = Command("projectWrite")
+                    command.path = projectPath.isEmpty ? uploadName : projectPath + "/" + uploadName
+                    command.fileData = data; client.send(command)
+                }
+                uploadData = nil
+            }
+            Button("Cancel", role: .cancel) { uploadData = nil }
+        } message: { Text("Create \(uploadName) in the current Mac folder. Existing files will be preserved.") }
         .onChange(of: client.snapshot.approvals.map(\.id)) { old, new in
             guard client.connected, approval == nil, let id = new.first(where: { !old.contains($0) }) else { return }
             approval = client.snapshot.approvals.first { $0.id == id }
@@ -513,16 +574,21 @@ struct Dashboard: View {
             tag("AGENT WORKSPACE", "terminal")
             if let workspace {
                 box {
-                    tag("CODEX CONTROL", "play.circle", cyan)
+                    tag("AGENT CONTROL", "play.circle", cyan)
                     detail(workspace.project ?? "Choose a project in MacScopeHost.")
                     HStack {
-                        Button("New task") { composeTask = true }.buttonStyle(ScopePrimaryButtonStyle())
-                            .disabled(!workspace.tasksEnabled || workspace.running)
+                        Button("New task") {
+                            taskProvider = workspace.tasksEnabled ? "Codex" : "Claude"
+                            composeTask = true
+                        }.buttonStyle(ScopePrimaryButtonStyle())
+                            .disabled((!workspace.tasksEnabled && workspace.claudeTasksEnabled != true) || workspace.running)
                         if workspace.running {
                             Button("Stop", role: .destructive) { client.send(Command("stopCodex")) }.buttonStyle(.bordered)
                         }
                     }
-                    if !workspace.tasksEnabled { detail("Enable phone tasks in MacScopeHost.") }
+                    if !workspace.tasksEnabled && workspace.claudeTasksEnabled != true { detail("Enable phone tasks in MacScopeHost.") }
+                    Toggle("Task completion alerts", isOn: Binding(get: { client.alertsEnabled }, set: { client.setTaskAlerts($0) }))
+                        .font(.caption)
                     if let pending = client.pendingPrompt {
                         tag("SENDING", "clock", amber)
                         Text(pending).font(.system(size: 12, design: .monospaced))
@@ -534,7 +600,7 @@ struct Dashboard: View {
                     ForEach(tasks) { task in
                         box {
                             HStack {
-                                tag(task.status.uppercased(), "waveform.path", task.status == "Running" ? lime : muted)
+                                tag((task.provider ?? "Codex").uppercased() + " · " + task.status.uppercased(), "waveform.path", task.status == "Running" ? lime : muted)
                                 Spacer()
                                 Text(task.created, style: .relative).font(.caption.monospaced()).foregroundStyle(muted)
                             }
@@ -561,6 +627,69 @@ struct Dashboard: View {
                     }
                 }
             } else { detail("Update MacScopeHost to use the agent workspace.") }
+        }
+    }
+    private func requestProject(_ kind: String, path: String = "") {
+        var command = Command(kind); command.path = path
+        client.send(command)
+    }
+    private var gitPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tag("GIT DASHBOARD", "arrow.triangle.branch")
+            box {
+                HStack {
+                    Text("Repository status").font(.headline)
+                    Spacer()
+                    Button("Refresh") { requestProject("projectGit") }.buttonStyle(.bordered)
+                }
+                if !projectMessage.isEmpty { detail(projectMessage) }
+                if !gitText.isEmpty {
+                    Text(gitText).font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                } else { detail("Enable project tools in MacScopeHost.") }
+            }
+            tag("CHANGED FILES", "doc.text")
+            ForEach(gitEntries) { entry in
+                Button { requestProject("projectGit", path: entry.path) } label: {
+                    box { Text(entry.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(cyan) }
+                }
+            }
+        }
+    }
+    private var filesPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tag("PROJECT FILES", "folder")
+            box {
+                Text(projectPath.isEmpty ? "Project root" : projectPath).font(.headline)
+                TextField("Filter this folder", text: $fileSearch)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    if !projectPath.isEmpty {
+                        Button("Up") {
+                            let parent = (projectPath as NSString).deletingLastPathComponent
+                            requestProject("projectFiles", path: parent)
+                        }.buttonStyle(.bordered)
+                    }
+                    Button("Refresh") { requestProject("projectFiles", path: projectPath) }.buttonStyle(.bordered)
+                    Button("Upload") { importing = true }.buttonStyle(ScopePrimaryButtonStyle())
+                }
+                if !projectMessage.isEmpty { detail(projectMessage) }
+                if let downloaded { ShareLink(item: downloaded) { Label("Save or share file", systemImage: "square.and.arrow.up") } }
+            }
+            ForEach(fileEntries.filter { fileSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(fileSearch) }) { entry in
+                Button {
+                    requestProject(entry.directory ? "projectFiles" : "projectRead", path: entry.path)
+                } label: {
+                    box {
+                        HStack {
+                            Image(systemName: entry.directory ? "folder" : "doc").foregroundStyle(cyan)
+                            Text(entry.name).font(.system(size: 13, design: .monospaced)).foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: entry.directory ? "chevron.right" : "arrow.down.circle").foregroundStyle(muted)
+                        }
+                    }
+                }
+            }
         }
     }
     private var siriPanel: some View {
@@ -714,6 +843,7 @@ private struct RemoteScreenView: View {
     @State private var typed = ""
     @State private var confirmEnd = false
     @State private var ended = false
+    @State private var zoom = false
     private var access: ScreenAccess? { client.snapshot.screenAccess }
     private func send(_ input: ScreenInput) {
         guard access?.sharing == true, access?.control == true else { return }
@@ -730,6 +860,7 @@ private struct RemoteScreenView: View {
             } else if access?.sharing == true {
                 HStack {
                     Spacer()
+                    Button("Zoom") { zoom = true }.buttonStyle(.bordered).disabled(client.screenFrame == nil)
                     Button("End session", role: .destructive) { confirmEnd = true }
                         .buttonStyle(.bordered)
                 }
@@ -786,7 +917,7 @@ private struct RemoteScreenView: View {
             while !Task.isCancelled {
                 if !ended && client.connected && access?.sharing == true { client.send(Command("screenFrame")) }
                 else { client.screenFrame = nil }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
         .confirmationDialog("End screen sharing?", isPresented: $confirmEnd, titleVisibility: .visible) {
@@ -797,6 +928,20 @@ private struct RemoteScreenView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This stops screen sharing and remote controls on the Mac for all paired devices.")
+        }
+        .sheet(isPresented: $zoom) {
+            NavigationStack {
+                GeometryReader { geo in
+                    ScrollView([.horizontal, .vertical]) {
+                        if let frame = client.screenFrame, let image = UIImage(data: frame.jpeg) {
+                            Image(uiImage: image).resizable().scaledToFit().frame(width: geo.size.width * 2)
+                        }
+                    }
+                }
+                .background(ink)
+                .navigationTitle("Mac display").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { zoom = false } } }
+            }.preferredColorScheme(.dark).presentationBackground(ink)
         }
         .sheet(isPresented: $keyboard) {
             NavigationStack {

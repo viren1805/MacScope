@@ -1,6 +1,8 @@
 import SwiftUI
 import Network
 import Security
+import UserNotifications
+import WidgetKit
 
 final class ScopeClient: ObservableObject {
     @Published var snapshot = Snapshot.empty
@@ -13,6 +15,10 @@ final class ScopeClient: ObservableObject {
     @Published var pendingPrompt: String?
     @Published var screenFrame: ScreenFrame?
     @Published var screenError = ""
+    @Published var projectReply: ProjectReply?
+    @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "MacScope.taskAlerts")
+    private var taskStatuses: [String: String] = [:]
+    private var lastWidgetUpdate = Date.distantPast
     var screenViewing = false
     private let queue = DispatchQueue(label: "MacScope.client")
     private var browser: NWBrowser?
@@ -83,10 +89,12 @@ final class ScopeClient: ObservableObject {
                     }
                     if let workspace = message.workspace {
                         self.snapshot.agentWorkspace = workspace
+                        self.observeTasks(workspace.tasks)
                         if let prompt = self.pendingPrompt, workspace.tasks?.first?.prompt == prompt {
                             self.pendingPrompt = nil
                         }
                     }
+                    if let project = message.project { self.projectReply = project }
                     if let snap = message.snapshot {
                         if !self.connected {
                             self.reconnectEnabled = true
@@ -97,6 +105,8 @@ final class ScopeClient: ObservableObject {
                             else { UserDefaults.standard.removeObject(forKey: "MacScope.remoteHost") }
                         }
                         self.snapshot = snap; self.connected = true; self.connecting = false
+                        self.observeTasks(snap.agentWorkspace?.tasks)
+                        self.updateWidget(snap)
                         self.status = "Encrypted link"
                         self.history.append(snap.cpu)
                         if self.history.count > 90 { self.history.removeFirst() }
@@ -144,7 +154,7 @@ final class ScopeClient: ObservableObject {
     }
     func send(_ command: Command) {
         guard connected else { show("Connect to your Mac first"); return }
-        if command.kind == "startCodex" { pendingPrompt = command.prompt }
+        if command.kind == "startCodex" || command.kind == "startClaude" { pendingPrompt = command.prompt }
         queue.async { [weak self] in self?.stream?.send(Message("command", command: command)) }
     }
     func disconnect() {
@@ -154,8 +164,48 @@ final class ScopeClient: ObservableObject {
         queue.async { [weak self] in self?.stream?.close(); self?.stream = nil }
         connected = false; connecting = false; status = "Disconnected"
         snapshot = .empty; history = []
+        projectReply = nil; taskStatuses = [:]
+        UserDefaults(suiteName: "group.dev.macscope.shared")?.removeObject(forKey: "reading")
+        WidgetCenter.shared.reloadAllTimelines()
         UserDefaults.standard.removeObject(forKey: "MacScope.lastHost")
         UserDefaults.standard.removeObject(forKey: "MacScope.remoteHost")
+    }
+    func setTaskAlerts(_ enabled: Bool) {
+        guard enabled else {
+            alertsEnabled = false; UserDefaults.standard.set(false, forKey: "MacScope.taskAlerts"); return
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                self?.alertsEnabled = granted
+                UserDefaults.standard.set(granted, forKey: "MacScope.taskAlerts")
+                if !granted { self?.show("Enable notifications in iPhone Settings.") }
+            }
+        }
+    }
+    private func observeTasks(_ tasks: [PhoneTask]?) {
+        guard let tasks else { return }
+        for task in tasks {
+            if alertsEnabled, taskStatuses[task.id] == "Running",
+               ["Completed", "Failed", "Interrupted"].contains(task.status) {
+                let content = UNMutableNotificationContent()
+                content.title = "\(task.provider ?? "Codex") task \(task.status.lowercased())"
+                content.body = task.prompt
+                content.sound = .default
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: task.id, content: content, trigger: nil))
+                show(content.title)
+            }
+            taskStatuses[task.id] = task.status
+        }
+    }
+    private func updateWidget(_ snap: Snapshot) {
+        guard Date().timeIntervalSince(lastWidgetUpdate) > 60,
+              let shared = UserDefaults(suiteName: "group.dev.macscope.shared") else { return }
+        lastWidgetUpdate = Date()
+        var reading: [String: Any] = ["host": snap.host, "cpu": snap.cpu, "memoryUsed": NSNumber(value: snap.memoryUsed),
+            "memoryTotal": NSNumber(value: snap.memoryTotal), "updated": snap.timestamp]
+        if let temperature = snap.temperature { reading["temperature"] = temperature }
+        shared.set(reading, forKey: "reading")
+        WidgetCenter.shared.reloadAllTimelines()
     }
     func show(_ message: String) {
         notice = message

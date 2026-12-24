@@ -7,6 +7,7 @@ final class AgentController: ObservableObject {
     @Published private(set) var activityEnabled = UserDefaults.standard.bool(forKey: "MacScope.agentActivity")
     @Published private(set) var project = UserDefaults.standard.string(forKey: "MacScope.agentProject")
     @Published private(set) var tasksEnabled = UserDefaults.standard.bool(forKey: "MacScope.agentTasks")
+    @Published private(set) var claudeTasksEnabled = UserDefaults.standard.bool(forKey: "MacScope.claudeTasks")
     @Published private(set) var activity: [AgentActivity] = []
     @Published private(set) var task: AgentActivity?
     @Published private(set) var running = false
@@ -14,11 +15,13 @@ final class AgentController: ObservableObject {
     var onUpdate: (() -> Void)?
     private var lastBroadcast = Date.distantPast
     private let runner = LocalCodexServer()
+    private let claudeRunner = ClaudePhoneRunner()
     private var lastScan = Date.distantPast
     private var scanning = false
     var snapshot: AgentWorkspace {
         AgentWorkspace(activityEnabled: activityEnabled, project: project, tasksEnabled: tasksEnabled,
-                       activity: activity, task: task, running: running, tasks: tasks)
+                       activity: activity, task: task, running: running, tasks: tasks,
+                       claudeTasksEnabled: claudeTasksEnabled)
     }
     private static func loadTasks() -> [PhoneTask] {
         guard let data = UserDefaults.standard.data(forKey: "MacScope.phoneTasks"),
@@ -49,7 +52,7 @@ final class AgentController: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.message = "Choose the project folder Codex may work in."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if project != url.path { setTasks(false) }
+        if project != url.path { setTasks(false); setClaudeTasks(false) }
         project = url.path
         UserDefaults.standard.set(url.path, forKey: "MacScope.agentProject")
     }
@@ -59,6 +62,11 @@ final class AgentController: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: "MacScope.agentTasks")
         if enabled { runner.warm() }
         else if !running { runner.shutdown() }
+    }
+    func setClaudeTasks(_ enabled: Bool) {
+        guard !enabled || project != nil else { return }
+        claudeTasksEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "MacScope.claudeTasks")
     }
     func refresh() {
         guard activityEnabled, !scanning, Date().timeIntervalSince(lastScan) > 10 else { return }
@@ -156,11 +164,97 @@ final class AgentController: ObservableObject {
         })
         return "Local Codex task submitted"
     }
+    func startClaudeTask(_ input: String) -> String {
+        let prompt = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard claudeTasksEnabled, let project, !running, !prompt.isEmpty, prompt.utf8.count <= 16000 else {
+            return "Claude task unavailable. Check host settings."
+        }
+        guard ClaudePhoneRunner.binary != nil else { return "Claude CLI not found." }
+        let id = UUID().uuidString
+        let name = URL(fileURLWithPath: project).lastPathComponent
+        running = true
+        task = AgentActivity(id: id, provider: "Claude", project: name, summary: "Starting locally", updated: Date())
+        tasks.insert(PhoneTask(id: id, prompt: prompt, project: name, status: "Running", result: "Starting locally",
+                               created: Date(), updated: Date(), provider: "Claude"), at: 0)
+        if tasks.count > 30 { tasks.removeLast(tasks.count - 30) }
+        saveTasks(); onUpdate?()
+        claudeRunner.start(project: project, prompt: prompt, update: { [weak self] text in
+            guard let self, self.running else { return }
+            self.task?.summary = text; self.task?.updated = Date()
+            self.publishTask(id: id, status: "Running", result: text)
+        }, finish: { [weak self] status, result in
+            guard let self else { return }
+            self.running = false
+            self.task?.summary = result; self.task?.updated = Date()
+            self.publishTask(id: id, status: status, result: result, persist: true)
+        })
+        return "Local Claude task submitted"
+    }
     func stopTask() -> String {
         guard running else { return "No task running" }
-        runner.interrupt()
+        if tasks.first?.provider == "Claude" { claudeRunner.interrupt() }
+        else { runner.interrupt() }
         return "Stop requested"
     }
+}
+
+private final class ClaudePhoneRunner {
+    static var binary: String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return [home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
+                home + "/.npm-global/bin/claude"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    private var process: Process?
+    func start(project: String, prompt: String, update: @escaping (String) -> Void,
+               finish: @escaping (String, String) -> Void) {
+        guard let binary = Self.binary else { finish("Failed", "Claude CLI not found."); return }
+        let p = Process(), output = Pipe()
+        p.executableURL = URL(fileURLWithPath: binary)
+        p.arguments = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--", prompt]
+        p.currentDirectoryURL = URL(fileURLWithPath: project, isDirectory: true)
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = output; p.standardError = output
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = FileManager.default.homeDirectoryForCurrentUser.path + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+        p.environment = env
+        do { try p.run(); process = p }
+        catch { finish("Failed", error.localizedDescription); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            var buffer = Data(), result = "", failed = false
+            func consume(_ line: Data) {
+                guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+                if obj["type"] as? String == "result" {
+                    result = obj["result"] as? String ?? result
+                    failed = obj["is_error"] as? Bool ?? false
+                } else if obj["type"] as? String == "assistant",
+                          let message = obj["message"] as? [String: Any],
+                          let blocks = message["content"] as? [[String: Any]] {
+                    let text = blocks.compactMap { $0["text"] as? String ?? ($0["name"] as? String).map { "Tool: " + $0 } }.joined(separator: "\n")
+                    if !text.isEmpty {
+                        result = text
+                        let preview = String(text.suffix(4000))
+                        DispatchQueue.main.async { update(preview) }
+                    }
+                }
+            }
+            while true {
+                let chunk = output.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let index = buffer.firstIndex(of: 10) {
+                    consume(Data(buffer[..<index]))
+                    buffer.removeSubrange(...index)
+                }
+                if buffer.count > 2_000_000 { buffer.removeAll() }
+            }
+            if !buffer.isEmpty { consume(buffer) }
+            p.waitUntilExit()
+            let status = p.terminationReason == .uncaughtSignal ? "Interrupted" : (p.terminationStatus == 0 && !failed ? "Completed" : "Failed")
+            let final = String((result.isEmpty ? "Claude exited with status \(p.terminationStatus)." : result).suffix(4000))
+            DispatchQueue.main.async { [weak self] in self?.process = nil; finish(status, final) }
+        }
+    }
+    func interrupt() { if let process, process.isRunning { process.terminate() } }
 }
 
 // Own a local stdio app-server. Model inference still uses the configured Codex provider.

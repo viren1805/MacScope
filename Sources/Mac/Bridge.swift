@@ -6,6 +6,95 @@ import Security
 import ScreenCaptureKit
 import ApplicationServices
 
+private enum ProjectTools {
+    private static func git(_ root: URL, _ arguments: [String]) -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["--literal-pathspecs", "-C", root.path, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"] + arguments
+        process.standardOutput = pipe; process.standardError = pipe
+        do { try process.run() } catch { return "Git could not start: " + error.localizedDescription }
+        var output = Data()
+        while true {
+            let chunk = pipe.fileHandleForReading.readData(ofLength: 16384)
+            if chunk.isEmpty { break }
+            if output.count < 60000 { output.append(chunk.prefix(60000 - output.count)) }
+        }
+        process.waitUntilExit()
+        return String(decoding: output, as: UTF8.self)
+    }
+    private static func resolve(_ path: String, root: URL) -> URL? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard !path.hasPrefix("/"), parts.allSatisfy({ !$0.hasPrefix(".") }) else { return nil }
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = parts.reduce(base) { $0.appendingPathComponent($1) }.standardizedFileURL.resolvingSymlinksInPath()
+        guard candidate.path == base.path || candidate.path.hasPrefix(base.path + "/") else { return nil }
+        let relative = String(candidate.path.dropFirst(base.path.count))
+        guard relative.split(separator: "/").allSatisfy({ !$0.hasPrefix(".") }) else { return nil }
+        return candidate
+    }
+    static func handle(_ command: Command, root: String) -> ProjectReply {
+        let path = command.path ?? ""
+        let base = URL(fileURLWithPath: root, isDirectory: true)
+        var reply = ProjectReply(kind: command.kind, path: path, text: "")
+        if command.kind == "projectGit" {
+            guard !path.hasPrefix("/"), path.split(separator: "/").allSatisfy({ $0 != ".." && $0 != ".git" }) else {
+                reply.text = "Invalid repository path."; return reply
+            }
+        }
+        guard let url = command.kind == "projectGit" ? base : resolve(path, root: base) else {
+            reply.text = "Invalid project path."; return reply
+        }
+        if command.kind == "projectGit" {
+            let top = git(base, ["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard URL(fileURLWithPath: top).resolvingSymlinksInPath().path == base.resolvingSymlinksInPath().path else {
+                reply.text = "Choose the root of a Git repository on the Mac."; return reply
+            }
+            reply.text = "BRANCH\n" + git(base, ["branch", "--show-current"])
+                + "\nCHANGES\n" + git(base, ["status", "--short"])
+                + "\nRECENT COMMITS\n" + git(base, ["log", "-8", "--format=%h %s"])
+            if path.isEmpty {
+                let records = git(base, ["status", "--porcelain=v1", "-z", "--no-renames"]).split(separator: "\0")
+                reply.entries = records.compactMap { record in
+                    guard record.count > 3 else { return nil }
+                    let name = String(record.dropFirst(3))
+                    return ProjectEntry(path: name, name: String(record.prefix(2)) + "  " + name, directory: false, size: 0)
+                }
+            }
+            if !path.isEmpty {
+                reply.text = "STAGED\n" + git(base, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--", path])
+                    + "\nWORKING TREE\n" + git(base, ["diff", "--no-ext-diff", "--no-textconv", "--", path])
+            }
+        } else if command.kind == "projectFiles" {
+            do {
+                let urls = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+                reply.entries = urls.prefix(300).compactMap { item in
+                    guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey]),
+                          values.isSymbolicLink != true else { return nil }
+                    let relative = path.isEmpty ? item.lastPathComponent : path + "/" + item.lastPathComponent
+                    return ProjectEntry(path: relative, name: item.lastPathComponent, directory: values.isDirectory == true, size: Int64(values.fileSize ?? 0))
+                }.sorted { $0.directory == $1.directory ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.directory }
+            } catch { reply.text = error.localizedDescription }
+        } else if command.kind == "projectWrite" {
+            guard !path.isEmpty, let data = command.fileData, data.count <= 500000 else {
+                reply.text = "Invalid upload. Maximum size is 500 KB."; return reply
+            }
+            do {
+                try data.write(to: url, options: .withoutOverwriting)
+                reply.text = "File uploaded."
+            } catch { reply.text = "Upload failed: " + error.localizedDescription }
+        } else {
+            do {
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values.isRegularFile == true, (values.fileSize ?? Int.max) <= 500000 else {
+                    reply.text = "Only files up to 500 KB can be downloaded."; return reply
+                }
+                reply.data = try Data(contentsOf: url)
+            } catch { reply.text = error.localizedDescription }
+        }
+        return reply
+    }
+}
+
 final class Bridge: ObservableObject {
     private struct ClaudeReport: Decodable { var updated: Double; var hasLimits: Bool }
     @Published var pairingKey = ""
@@ -18,6 +107,9 @@ final class Bridge: ObservableObject {
     @Published private(set) var screenStatus = "Screen sharing off"
     @Published private(set) var siriEnabled = false
     @Published private(set) var siriStatus = "Siri access off"
+    @Published var projectToolsEnabled = UserDefaults.standard.bool(forKey: "MacScope.projectTools") {
+        didSet { UserDefaults.standard.set(projectToolsEnabled, forKey: "MacScope.projectTools") }
+    }
     private var screenCapturing = false
     private var screenGeneration = UUID()
     private let queue = DispatchQueue(label: "MacScope.network")
@@ -297,6 +389,20 @@ final class Bridge: ObservableObject {
         }
     }
     private func handle(_ command: Command, stream: SecureStream?) {
+        if ["projectGit", "projectFiles", "projectRead", "projectWrite"].contains(command.kind) {
+            guard projectToolsEnabled, let root = agents.project else {
+                var message = Message("project")
+                message.project = ProjectReply(kind: command.kind, path: command.path ?? "", text: "Enable project tools and choose a folder on the Mac.")
+                queue.async { stream?.send(message) }
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let reply = ProjectTools.handle(command, root: root)
+                var message = Message("project"); message.project = reply
+                self?.queue.async { stream?.send(message) }
+            }
+            return
+        }
         if command.kind == "endScreen" {
             setScreenSharing(false)
             queue.async { stream?.send(Message("result", text: "Screen sharing ended.")) }
@@ -318,6 +424,9 @@ final class Bridge: ObservableObject {
         var reply = "Action unavailable"
         if command.kind == "startCodex", let prompt = command.prompt {
             reply = agents.startTask(prompt)
+            broadcastWorkspace()
+        } else if command.kind == "startClaude", let prompt = command.prompt {
+            reply = agents.startClaudeTask(prompt)
             broadcastWorkspace()
         } else if command.kind == "stopCodex" {
             reply = agents.stopTask()

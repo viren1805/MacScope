@@ -139,6 +139,7 @@ struct AgentWorkspace: Codable {
     var task: AgentActivity?
     var running: Bool
     var tasks: [PhoneTask]? = nil
+    var claudeTasksEnabled: Bool? = nil
 }
 struct PhoneTask: Codable, Identifiable {
     var id: String
@@ -148,6 +149,21 @@ struct PhoneTask: Codable, Identifiable {
     var result: String
     var created: Date
     var updated: Date
+    var provider: String? = nil
+}
+struct ProjectEntry: Codable, Identifiable {
+    var id: String { path }
+    var path: String
+    var name: String
+    var directory: Bool
+    var size: Int64
+}
+struct ProjectReply: Codable {
+    var kind: String
+    var path: String
+    var text: String
+    var entries: [ProjectEntry]? = nil
+    var data: Data? = nil
 }
 struct Command: Codable {
     var kind: String
@@ -157,6 +173,9 @@ struct Command: Codable {
     var allow: Bool?
     var prompt: String? = nil
     var screenInput: ScreenInput? = nil
+    var path: String? = nil
+    var provider: String? = nil
+    var fileData: Data? = nil
     init(_ kind: String, pid: Int32? = nil, bundle: String? = nil, requestID: String? = nil, allow: Bool? = nil) {
         self.kind = kind; self.pid = pid; self.bundle = bundle; self.requestID = requestID; self.allow = allow
     }
@@ -168,6 +187,7 @@ struct Message: Codable {
     var text: String?
     var workspace: AgentWorkspace?
     var screen: ScreenFrame?
+    var project: ProjectReply? = nil
     init(_ kind: String, snapshot: Snapshot? = nil, command: Command? = nil, text: String? = nil, workspace: AgentWorkspace? = nil, screen: ScreenFrame? = nil) {
         self.kind = kind; self.snapshot = snapshot; self.command = command; self.text = text; self.workspace = workspace
         self.screen = screen

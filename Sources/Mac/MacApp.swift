@@ -55,6 +55,10 @@ private struct HostPanel: ViewModifier {
                 }.modifier(HostPanel())
                 VStack(alignment: .leading, spacing: 12) {
                     AgentSettings(agents: bridge.agents)
+                    Toggle("Allow paired devices to access project Git and files", isOn: $bridge.projectToolsEnabled)
+                        .disabled(bridge.agents.project == nil)
+                    Text("Choose a project above. Uploads create new files. Transfers are limited to 500 KB.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }.modifier(HostPanel())
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Screen sharing").font(.headline)
@@ -135,6 +139,11 @@ private struct AgentSettings: View {
         Toggle("Allow phone to start Codex tasks", isOn: Binding(
             get: { agents.tasksEnabled }, set: { agents.setTasks($0) }))
             .disabled(agents.project == nil)
+        Toggle("Allow phone to start Claude tasks", isOn: Binding(
+            get: { agents.claudeTasksEnabled }, set: { agents.setClaudeTasks($0) }))
+            .disabled(agents.project == nil)
+        Text("Claude runs with accept edits permission mode in the selected project.")
+            .font(.caption).foregroundStyle(.secondary)
         .alert("Share agent activity?", isPresented: $confirmActivity) {
             Button("Enable sharing") { agents.setActivity(true) }
             Button("Cancel", role: .cancel) {}

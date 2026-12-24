@@ -48,6 +48,22 @@ MacScopeHost can query the installed Codex CLI through its app-server for live a
 
 ## Agent workspace
 
+The phone can start Codex or Claude Code in the project selected on the Mac. Enable the corresponding task switch in MacScopeHost. Claude must be installed and signed in and runs in `acceptEdits` permission mode. Both providers use their configured model services. Task history and output appear in Agents.
+
+Enable **Task completion alerts** in Agents to receive local alerts for phone tasks observed completing while MacScope is connected. iOS may suspend the app in the background, so alerts are not guaranteed when the app is closed.
+
+## Git and project files
+
+Choose the repository root in MacScopeHost and enable **Allow paired devices to access project Git and files**. The Git tab shows the branch, changed files, recent commits, and staged and working tree diffs. Tap a changed file to inspect its diff. The Files tab lets you browse the selected project and save or share files on the phone. Upload creates a new file and preserves existing files. Transfers are limited to 500 KB. Hidden files and symbolic links are excluded from the file browser.
+
+## Home Screen widget
+
+In Xcode, select your signing team for both **MacScope** and **MacScopeWidget**. Both targets need the same App Group, `group.dev.macscope.shared`, enabled in Signing & Capabilities and registered to your team. If you choose a different group identifier, update the two Swift references and the shared entitlements file as well. App Groups require a provisioning profile that supports the capability.
+
+Run MacScope on the iPhone, connect to your Mac, then touch and hold the Home Screen, choose **Edit → Add Widget**, and search for **MacScope**. The widget displays the last reading received by the app. iOS schedules widget refreshes and can show older readings. Open MacScope to receive fresh data.
+
+## Session previews and Codex tasks
+
 In MacScopeHost, enable **Share recent Claude and Codex activity** to share previews of recent local session logs with paired devices. These previews can contain prompts and code. The Agents tab shows the latest recorded activity and its update time. It reads Claude Code and Codex CLI session files when available. It cannot inspect standalone cloud chats or guarantee that a session is still running.
 
 To start Codex tasks, choose a project folder in MacScopeHost and enable **Allow phone to start Codex tasks**. Open **Agents** on the phone, tap **New task**, enter a prompt, and start it. The host keeps a local Codex app-server process warm and sends each task over local stdin and stdout. It starts a separate thread in the selected folder with the workspace-write sandbox and approvals set to never. Tasks can modify project files. Operations requiring approval cannot be approved in this mode. The phone shows progress and the latest response, and can request a stop. The CLI must be installed and signed in. Phone tasks do not join an existing Codex conversation. Changing the project disables phone task access until you enable it again. File operations run on the Mac. Model inference uses the configured Codex provider and normally requires internet access. MacScope does not send tasks through the ChatGPT app interface. A standalone Codex CLI is preferred, with the CLI bundled in ChatGPT for Mac available as a fallback.
