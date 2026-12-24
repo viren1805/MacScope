@@ -9,9 +9,22 @@ private let lime = Color(red: 0.73, green: 0.95, blue: 0.40)
 private let muted = Color(red: 0.53, green: 0.64, blue: 0.70)
 private let amber = Color(red: 1, green: 0.69, blue: 0.33)
 
+private struct ScopePrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(cyan.opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.35),
+                        in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
 @main struct MacScopePhone: App {
     @StateObject private var client = ScopeClient()
-    var body: some Scene { WindowGroup { Dashboard().environmentObject(client).preferredColorScheme(.dark) } }
+    var body: some Scene { WindowGroup { Dashboard().environmentObject(client).preferredColorScheme(.dark).tint(cyan) } }
 }
 
 struct Dashboard: View {
@@ -77,12 +90,14 @@ struct Dashboard: View {
                         Text(a.detail).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(14).background(panel, in: RoundedRectangle(cornerRadius: 12))
                         HStack {
-                            Button("Allow once") { decide(a, true) }.buttonStyle(.borderedProminent).tint(cyan)
+                            Button("Allow once") { decide(a, true) }.buttonStyle(ScopePrimaryButtonStyle())
                             Button("Deny", role: .destructive) { decide(a, false) }.buttonStyle(.bordered)
                         }
                     }.padding(20)
                 }.background(ink).navigationTitle("Review request").navigationBarTitleDisplayMode(.inline)
             }
+            .preferredColorScheme(.dark)
+            .presentationBackground(ink)
         }
         .sheet(isPresented: $composeTask) {
             NavigationStack {
@@ -99,11 +114,13 @@ struct Dashboard: View {
                         Button("Start task") {
                             var command = Command("startCodex"); command.prompt = taskPrompt
                             client.send(command); composeTask = false; taskPrompt = ""
-                        }.buttonStyle(.borderedProminent).tint(cyan)
+                        }.buttonStyle(ScopePrimaryButtonStyle())
                             .disabled(taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || taskPrompt.utf8.count > 16000)
                     }
                 }.padding(16).background(ink).navigationTitle("New Codex task").navigationBarTitleDisplayMode(.inline)
             }
+            .preferredColorScheme(.dark)
+            .presentationBackground(ink)
         }
         .onChange(of: client.snapshot.approvals.map(\.id)) { old, new in
             guard client.connected, approval == nil, let id = new.first(where: { !old.contains($0) }) else { return }
@@ -499,7 +516,7 @@ struct Dashboard: View {
                     tag("CODEX CONTROL", "play.circle", cyan)
                     detail(workspace.project ?? "Choose a project in MacScopeHost.")
                     HStack {
-                        Button("New task") { composeTask = true }.buttonStyle(.borderedProminent).tint(cyan)
+                        Button("New task") { composeTask = true }.buttonStyle(ScopePrimaryButtonStyle())
                             .disabled(!workspace.tasksEnabled || workspace.running)
                         if workspace.running {
                             Button("Stop", role: .destructive) { client.send(Command("stopCodex")) }.buttonStyle(.bordered)
@@ -553,7 +570,7 @@ struct Dashboard: View {
             Text("Open Siri on your Mac").font(.title3.bold())
             detail(access?.status ?? "Update MacScopeHost to enable Siri access.")
             Button("Open Siri") { client.send(Command("openSiri")) }
-                .buttonStyle(.borderedProminent).tint(cyan).disabled(access?.enabled != true)
+                .buttonStyle(ScopePrimaryButtonStyle()).disabled(access?.enabled != true)
             Text("Enable Siri access in MacScopeHost first. Open Screen to see Siri and enter a request.")
                 .font(.caption).foregroundStyle(muted)
             Button("Open Mac screen") { tab = 7 }.buttonStyle(.bordered)
@@ -567,7 +584,7 @@ struct Dashboard: View {
             tag("CONNECTION REQUIRED", "link", amber)
             Text("Connect to your Mac").font(.title2.bold())
             detail("Run MacScopeHost on your Mac, then pair over the same local network.")
-            Button("Open Link") { tab = 5 }.buttonStyle(.borderedProminent).tint(cyan)
+            Button("Open Link") { tab = 5 }.buttonStyle(ScopePrimaryButtonStyle())
         }
     }
     private var link: some View {
@@ -597,7 +614,7 @@ struct Dashboard: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .padding(9).background(ink, in: RoundedRectangle(cornerRadius: 8))
                     Button("Connect remotely") { client.connectRemote(remoteIP, key: key) }
-                        .buttonStyle(.borderedProminent).tint(cyan).disabled(client.connecting)
+                        .buttonStyle(ScopePrimaryButtonStyle()).disabled(client.connecting)
                 }
             }
         }
@@ -788,7 +805,7 @@ private struct RemoteScreenView: View {
                         .textFieldStyle(.roundedBorder)
                     Button("Send text") {
                         send(ScreenInput(action: "text", text: typed)); typed = ""; keyboard = false
-                    }.buttonStyle(.borderedProminent).tint(cyan).disabled(typed.isEmpty || typed.utf8.count > 2000)
+                    }.buttonStyle(ScopePrimaryButtonStyle()).disabled(typed.isEmpty || typed.utf8.count > 2000)
                     HStack {
                         ForEach(["escape", "tab", "delete", "return"], id: \.self) { key in
                             Button(key.capitalized) { send(ScreenInput(action: "key", key: key)) }
@@ -802,6 +819,8 @@ private struct RemoteScreenView: View {
                     Button("Done") { keyboard = false }
                 }.padding(20).navigationTitle("Mac keyboard").navigationBarTitleDisplayMode(.inline)
             }
+            .preferredColorScheme(.dark)
+            .presentationBackground(ink)
         }
     }
 }
